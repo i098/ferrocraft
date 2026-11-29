@@ -69,28 +69,56 @@ pub fn build(fires: &[Fire], yaw: f32, tick: u64, frames: [u32; 2]) -> [MeshData
     meshes
 }
 
+/// Cells per side of an overlay quad: one per texel, so the GUI pipeline's affine texture
+/// interpolation stays exact inside a cell while the 10-degree turn foreshortens the whole quad.
+const CELLS: usize = 16;
+
 /// `ItemRenderer.renderFireInFirstPerson`: two eye-space quads, after the hand and before the HUD.
-pub fn overlay(width: f32, height: f32, tick: u64, frames: u32) -> [Quad; 2] {
-    std::array::from_fn(|i| {
+/// Each quad is a grid of cells, because the GUI pipeline maps textures affinely and vanilla's
+/// perspective projection of the turned quad needs a perspective-correct map.
+pub fn overlay(width: f32, height: f32, tick: u64, frames: u32) -> Vec<Quad> {
+    let [[u_min, v_bottom], [u_max, _], [_, v_top], _] = uv(tick, frames, false);
+    let tan = 35_f32.to_radians().tan();
+    let mut quads = Vec::with_capacity(2 * CELLS * CELLS);
+    for i in 0..2 {
         let side = i as f32 * 2.0 - 1.0;
         let (sin, cos) = (side * 10.0).to_radians().sin_cos();
-        let tan = 35_f32.to_radians().tan();
-        let pos = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]].map(|[x, y]| {
+        let project = |x: f32, y: f32| {
             let z = -x * sin - 0.5 * cos;
             let x = x * cos - 0.5 * sin - side * 0.24;
             [
                 width * 0.5 + x / -z / tan * height * 0.5,
                 height * 0.5 - (y - 0.3) / -z / tan * height * 0.5,
             ]
-        });
-        Quad {
-            tex: TEXTURES[1].into(),
-            blend: Blend::Alpha,
-            pos,
-            uv: uv(tick, frames, false),
-            color: [0xe6ffffff; 4],
+        };
+        let edge = |n: usize| n as f32 / CELLS as f32;
+        for row in 0..CELLS {
+            for col in 0..CELLS {
+                let (x0, x1) = (edge(col) - 0.5, edge(col + 1) - 0.5);
+                let (y0, y1) = (edge(row) - 0.5, edge(row + 1) - 0.5);
+                let u = |x: f32| u_min + (x + 0.5) * (u_max - u_min);
+                let v = |y: f32| v_bottom + (y + 0.5) * (v_top - v_bottom);
+                quads.push(Quad {
+                    tex: TEXTURES[1].into(),
+                    blend: Blend::Alpha,
+                    pos: [
+                        project(x0, y0),
+                        project(x1, y0),
+                        project(x1, y1),
+                        project(x0, y1),
+                    ],
+                    uv: [
+                        [u(x0), v(y0)],
+                        [u(x1), v(y0)],
+                        [u(x1), v(y1)],
+                        [u(x0), v(y1)],
+                    ],
+                    color: [0xe6ffffff; 4],
+                });
+            }
         }
-    })
+    }
+    quads
 }
 
 #[cfg(test)]
@@ -124,5 +152,21 @@ mod tests {
             [32; 2]
         )[0]
         .is_empty());
+    }
+
+    #[test]
+    fn overlay_cells_follow_the_perspective_of_the_turned_quad() {
+        let quads = overlay(1280.0, 720.0, 0, 32);
+        assert_eq!(quads.len(), 2 * CELLS * CELLS);
+        let row = &quads[..CELLS];
+        assert_eq!(row[0].pos[1], row[1].pos[0]);
+        // Eye x = 0 is the start of the middle cell. The near edge of the turned quad is
+        // wider on screen, so it sits well off the midpoint between the outer edges.
+        let (left, mid, right) = (
+            row[0].pos[0][0],
+            row[CELLS / 2].pos[0][0],
+            row[CELLS - 1].pos[1][0],
+        );
+        assert!((mid - (left + right) / 2.0).abs() > 50.0);
     }
 }

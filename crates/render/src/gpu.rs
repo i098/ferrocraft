@@ -3497,7 +3497,7 @@ fn mul(a: [[f32; 4]; 4], b: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
 /// Per-frame fire geometry: world billboards, first-person quads and their vertex buffer.
 struct FireFrame {
     meshes: [Option<GpuMesh>; 2],
-    overlay: Option<[Quad; 2]>,
+    overlay: Option<Vec<Quad>>,
     buf: Option<wgpu::Buffer>,
 }
 

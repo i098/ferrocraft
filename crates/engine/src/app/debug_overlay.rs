@@ -9,6 +9,9 @@ use gui::debug_data::{
 use render::{cull, cull::Frustum, Camera, EntityDraw};
 use std::collections::HashSet;
 
+/// Visible section coordinates plus the frustum they were culled against.
+type ViewSections = (HashSet<(i32, i32, i32)>, Frustum);
+
 /// Mesh workers of the renderer, vanilla's free chunk builders (`aB`).
 const MESH_WORKERS: usize = 2;
 
@@ -92,7 +95,7 @@ impl App {
         &self,
         cam: &Camera,
         feet: (i32, i32),
-    ) -> Option<(HashSet<(i32, i32, i32)>, Frustum)> {
+    ) -> Option<ViewSections> {
         let r = self.renderer.as_ref()?;
         let d = self.ui.settings.render_distance;
         let (w, h) = r.size();

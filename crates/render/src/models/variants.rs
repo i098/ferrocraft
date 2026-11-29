@@ -22,7 +22,7 @@ pub(super) fn variant(state: u16, nb: Nb) -> Found {
         77 | 143 => button(id, meta),
         70 | 72 => pressure_plate(id, meta),
         147 | 148 => weighted_plate(id, meta),
-        65 => ladder(meta),
+        60 | 65 => ladder_or_farmland(id, meta),
         120 => end_portal_frame(meta, facing),
         131 => tripwire_hook(meta, facing),
         _ => connected_variant(state, facing, nb),
@@ -285,7 +285,10 @@ fn weighted_plate(id: u16, meta: usize) -> Found {
     ))
 }
 
-fn ladder(meta: usize) -> Found {
+fn ladder_or_farmland(id: u16, meta: usize) -> Found {
+    if id == 60 {
+        return Some(("farmland", format!("moisture={}", meta & 7)));
+    }
     Some((
         "ladder",
         format!(

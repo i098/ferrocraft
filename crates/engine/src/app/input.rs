@@ -22,6 +22,7 @@ impl App {
         match event {
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x, position.y);
+                self.pointer_look(*position);
                 self.drag_container();
                 return;
             }
@@ -62,6 +63,20 @@ impl App {
         }
         crate::log::line("mods changed: reloading the mod host");
         self.mods_boot = Some(super::mod_boot::spawn(self.args.game_dir.clone()));
+    }
+
+    /// A pointer that the OS only confines turns the camera by its movement, and goes back to the window centre.
+    fn pointer_look(&mut self, pos: winit::dpi::PhysicalPosition<f64>) {
+        let Some(w) = &self.window else { return };
+        let size = w.inner_size();
+        let size = (f64::from(size.width), f64::from(size.height));
+        if let Some(to) = self.input.on_pointer_moved((pos.x, pos.y), size) {
+            if w.set_cursor_position(winit::dpi::PhysicalPosition::new(to.0, to.1))
+                .is_err()
+            {
+                self.input.pointer_warp_failed();
+            }
+        }
     }
 
     fn drag_container(&mut self) {

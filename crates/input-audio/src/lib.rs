@@ -2,6 +2,7 @@
 mod actions;
 mod autocomplete;
 mod keys;
+mod pointer;
 pub mod sound;
 
 pub use actions::{scroll_slot, Action, DebugCombo};
@@ -74,14 +75,14 @@ pub fn look_gain(sensitivity: f32) -> f32 {
 /// drops it then.
 pub fn apply_cursor_grab(window: &Window, want: bool) -> bool {
     if want {
-        let ok = window
-            .set_cursor_grab(CursorGrabMode::Locked)
-            .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined))
-            .is_ok();
+        let locked = window.set_cursor_grab(CursorGrabMode::Locked).is_ok();
+        let ok = locked || window.set_cursor_grab(CursorGrabMode::Confined).is_ok();
+        pointer::set_confined(ok && !locked);
         window.set_cursor_visible(!ok);
         ok
     } else {
         let _ = window.set_cursor_grab(CursorGrabMode::None);
+        pointer::set_confined(false);
         window.set_cursor_visible(true);
         false
     }
@@ -158,6 +159,7 @@ pub struct InputState {
     grab_requested: bool,
     screen_open: bool,
     focused: bool,
+    pointer: pointer::PointerLook,
     /// When the window lost focus; `None` while focused.
     focus_lost_at: Option<Instant>,
     pause_on_lost_focus: bool,
@@ -204,6 +206,7 @@ impl InputState {
             grab_requested: true,
             screen_open: false,
             focused: true,
+            pointer: Default::default(),
             focus_lost_at: None,
             pause_on_lost_focus: true,
         }
@@ -616,12 +619,31 @@ impl InputState {
         self.held[bind.index()]
     }
 
-    /// Raw mouse delta in pixels (from `DeviceEvent::MouseMotion`).
+    /// Raw mouse delta in pixels (from `DeviceEvent::MouseMotion`). A confined pointer turns the
+    /// camera by its position instead (`on_pointer_moved`).
     pub fn on_mouse_motion(&mut self, dx: f64, dy: f64) {
-        if self.wants_cursor_grab() && self.focused {
+        if self.wants_cursor_grab() && !pointer::is_confined() {
             self.look.0 += dx as f32;
             self.look.1 += dy as f32;
         }
+    }
+
+    /// Pointer position in a window of `size` pixels. Returns where to warp the pointer, if it
+    /// must go back to the window centre.
+    pub fn on_pointer_moved(&mut self, pos: (f64, f64), size: (f64, f64)) -> Option<(f64, f64)> {
+        if !(pointer::is_confined() && self.wants_cursor_grab()) {
+            self.pointer.reset();
+            return None;
+        }
+        let step = self.pointer.moved(pos, size);
+        self.look.0 += step.delta.0 as f32;
+        self.look.1 += step.delta.1 as f32;
+        step.warp_to
+    }
+
+    /// The window refused the warp that `on_pointer_moved` asked for.
+    pub fn pointer_warp_failed(&mut self) {
+        self.pointer.warp_failed();
     }
 
     pub fn on_device_event(&mut self, event: &DeviceEvent) {
@@ -633,6 +655,9 @@ impl InputState {
     /// Accumulated (yaw, pitch) change in vanilla degrees since the last call.
     /// Positive yaw turns right, positive pitch looks down. The caller clamps pitch to ±90.
     pub fn take_look_delta(&mut self) -> (f32, f32) {
+        if !self.wants_cursor_grab() {
+            self.pointer.reset();
+        }
         let (dx, dy) = std::mem::take(&mut self.look);
         let k = look_gain(self.sensitivity) * DEGREES_PER_PIXEL;
         (dx * k, dy * k)

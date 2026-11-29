@@ -8,10 +8,12 @@
 use crate::assets::Atlas;
 use crate::entity::guardian::{self, Curse};
 use crate::mesh::Vertex;
+use sweep::step;
 use world::entities::FireworkExplosion;
 
 mod fx;
 mod shard;
+mod sweep;
 
 const MAX_PARTICLES: usize = 4000;
 
@@ -2091,41 +2093,6 @@ fn buried(block: &impl Fn(i32, i32, i32) -> u16, pos: [f64; 3], real_top: bool) 
         1.0
     };
     pos[1] < f64::from(c[1]) + top
-}
-
-/// Moves by `vel` one axis at a time (y, x, z); a blocked axis zeroes its velocity.
-fn step(p: &mut Particle, solid: &impl Fn(i32, i32, i32) -> bool) {
-    let want = p.vel;
-    for axis in [1, 0, 2] {
-        let mut next = p.pos;
-        next[axis] += want[axis];
-        if blocked(solid, next, p.half) {
-            if axis == 1 {
-                p.on_ground = want[1] < 0.0;
-            }
-            p.vel[axis] = 0.0;
-        } else {
-            p.pos = next;
-            if axis == 1 {
-                p.on_ground = false;
-            }
-        }
-    }
-}
-
-/// Whether a box of half-width `h` centred on `pos` touches a solid block (checked by its eight corners).
-fn blocked(solid: &impl Fn(i32, i32, i32) -> bool, pos: [f64; 3], h: f64) -> bool {
-    [-h, h].iter().any(|dx| {
-        [-h, h].iter().any(|dy| {
-            [-h, h].iter().any(|dz| {
-                solid(
-                    (pos[0] + dx).floor() as i32,
-                    (pos[1] + dy).floor() as i32,
-                    (pos[2] + dz).floor() as i32,
-                )
-            })
-        })
-    })
 }
 
 /// Screen-right and screen-up world vectors for vanilla yaw/pitch degrees.

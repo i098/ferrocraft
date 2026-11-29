@@ -2,6 +2,7 @@
 //! 0.1 in front of the camera, after the hand and ignoring its depth (vanilla clears it), in place of the crosshair. The view is
 //! `translate(0, 0, -0.1)`, the pitch, the yaw and the hand projection: no bobbing, no hurt tilt. Each axis is a box
 //! outline of 1 px lines (`GL11.glLineWidth(1.0)`): x red 0.005 long, z blue 0.005 long, y green 0.0033 long, each 0.0001 wide.
+//! A line on two pixel rows is a horizontal line on a pixel row boundary, which GL paints on two rows; every other line is one pixel wide.
 
 use super::*;
 
@@ -88,6 +89,9 @@ const IDENTITY: [[f32; 4]; 4] = [
     [0.0, 0.0, 0.0, 1.0],
 ];
 
+/// Clip-space ends of a line that is not drawn: z outside the [0, 1] depth range.
+const BEHIND: [[f32; 3]; 2] = [[0.0, 0.0, 2.0]; 2];
+
 /// `a`'s end that sits at major-axis pixel coordinate `from`, moved along the line to `to`; `b` is the other end at `other`.
 fn slide(a: [f32; 3], b: [f32; 3], (from, other, to): (f32, f32, f32)) -> [f32; 3] {
     let t = (to - from) / (other - from);
@@ -136,8 +140,9 @@ fn reach_pixels(na: [f32; 3], nb: [f32; 3], size: [f32; 2]) -> ([f32; 3], [f32; 
 }
 
 /// One edge's clip-space ends as NDC positions, and the same ends moved one pixel across the minor axis.
-/// x-major edges cover two pixel rows: the vanilla client paints two rows for the red box, so the second
-/// copy sits one pixel toward the nearer side. The vanilla client's y-major edges (the green axis) were measured
+/// x-major edges cover two pixel rows only when the line is horizontal and on a pixel row boundary: GL paints
+/// two rows there. Any other x-major line is one pixel wide, so its second copy is behind the camera.
+/// The vanilla client's y-major edges (the green axis) were measured
 /// one pixel wide, on the column left of a line that falls on a pixel boundary: both copies snap to that column.
 /// The second copy of a y-major edge runs the other way: Mesa GL leaves out the end pixel of a line at its second
 /// vertex, so each end is the first vertex of one copy.
@@ -158,6 +163,12 @@ fn widen_edge(ends: [[f32; 4]; 2], (w, h): (f32, f32)) -> ([[f32; 3]; 2], [[f32;
         return ([snap(na), snap(nb)], [snap(nb), snap(na)]);
     }
     let centre = (na[1] + nb[1]) * h / 4.0;
+    let pixel_y = centre + h / 2.0;
+    let flat = (na[1] - nb[1]).abs() * h / 2.0 < 1.0e-3;
+    let on_boundary = (pixel_y - pixel_y.round()).abs() < 1.0e-3;
+    if !(flat && on_boundary) {
+        return ([na, nb], BEHIND);
+    }
     let sign = if centre - centre.floor() <= 0.5 {
         -1.0
     } else {
@@ -272,6 +283,23 @@ mod tests {
         let out = widen(&[v(0.0, -0.1), v(0.0, 0.1)], &IDENTITY, (100, 100));
         let column = |x: f32| ((x + 1.0) * 50.0).floor();
         assert!(out.iter().all(|p| column(p.pos[0]) == 49.0));
+    }
+
+    #[test]
+    fn a_slanted_line_and_a_line_between_rows_are_one_pixel_wide() {
+        let v = |x: f32, y: f32| Vertex {
+            pos: [x, y, 0.5],
+            uv: [0.0; 2],
+            color: [1.0; 4],
+            light: [1.0; 2],
+        };
+        // A slanted x-major line keeps one copy; the second is behind the camera.
+        let out = widen(&[v(-0.1, 0.0), v(0.1, 0.05)], &IDENTITY, (100, 100));
+        assert_eq!(out.len(), 4);
+        assert_eq!(out[2].pos[2], 2.0);
+        // A horizontal line between two rows (pixel y = 50.5) also keeps one copy.
+        let out = widen(&[v(-0.1, 0.01), v(0.1, 0.01)], &IDENTITY, (100, 100));
+        assert_eq!(out[2].pos[2], 2.0);
     }
 
     #[test]

@@ -29,6 +29,8 @@ pub struct Status {
     pub horse_jump: Option<f32>,
     /// Riding a living entity: `(health, max_health)` replaces the food row.
     pub mount_health: Option<(f32, f32)>,
+    /// Riding anything: the food row is not drawn, and the mount row only when `mount_health` is set.
+    pub riding: bool,
     pub creative: bool,
     pub spectator: bool,
 }
@@ -55,6 +57,7 @@ impl Default for Status {
             regen_tick: -1,
             horse_jump: None,
             mount_health: None,
+            riding: false,
             creative: false,
             spectator: false,
         }
@@ -127,6 +130,7 @@ pub fn draw_stats(gui: &mut Gui, s: &Status, st: &mut StatusState, update_counte
     draw_armor(gui, s.armor, i1, j2);
     draw_hearts(gui, s, &mut rand, flag, (i, j), (i1, k1, i2));
     match s.mount_health {
+        None if s.riding => {}
         None => draw_food(gui, s, &mut rand, update_counter, j1, k1),
         Some((health, max)) => draw_mount(gui, health, max, j1, k1),
     }

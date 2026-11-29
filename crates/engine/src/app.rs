@@ -1593,6 +1593,7 @@ fn status_of(game: &Game, update_counter: i32, in_water: bool) -> Status {
         air: game.air,
         in_water,
         mount_health: game.mount_health(),
+        riding: game.vehicle.is_some(),
         food: game.food,
         saturation: game.saturation,
         armor: armor_points,
@@ -2089,6 +2090,7 @@ mod tests {
             (4.0, 120, 24.0, true)
         );
         assert_eq!(s.mount_health, None);
+        assert!(!s.riding);
     }
 
     #[test]

@@ -91,11 +91,7 @@ impl App {
     }
 
     /// `setupTerrain`: the sections that survive frustum and cave culling, with the frustum.
-    pub(super) fn view_sections(
-        &self,
-        cam: &Camera,
-        feet: (i32, i32),
-    ) -> Option<ViewSections> {
+    pub(super) fn view_sections(&self, cam: &Camera, feet: (i32, i32)) -> Option<ViewSections> {
         let r = self.renderer.as_ref()?;
         let d = self.ui.settings.render_distance;
         let (w, h) = r.size();

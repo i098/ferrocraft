@@ -987,6 +987,23 @@ mod tests {
         assert!((mean(0) - 10.0).abs() < 1e-3 && (mean(2) - 20.0).abs() < 1e-3);
     }
 
+    /// `renderSky` measures the height over the horizon from the eye, but places the dark discs
+    /// from the feet: the black plane and shaft show only under the horizon, and the lower disc
+    /// sits one eye height under it.
+    #[test]
+    fn dark_discs_measure_the_horizon_from_the_eye() {
+        let env = Environment::default();
+        let sky = env.sky_state(0.8, [0.0; 3]);
+        // Over the horizon the dark layer holds the lower disc alone; under it the black plane,
+        // the four shaft walls and the two caps come first.
+        for (eye_y, n) in [(63.5, 4), (62.5, 32)] {
+            let dark = build_sky(&env, &sky, [0.0, eye_y, 0.0]).dark;
+            assert_eq!(dark.vertices.len(), n, "eye at {eye_y}");
+            let y = f64::from(dark.vertices[dark.vertices.len() - 4].pos[1]);
+            assert!((y - (63.0 - 1.62)).abs() < 1e-3, "eye at {eye_y}: {y}");
+        }
+    }
+
     #[test]
     fn sunrise_glow_sits_east_and_sunset_glow_west() {
         // `renderSky` flips the glow with the sun angle; the sun itself rises in +x.

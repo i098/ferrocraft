@@ -9,6 +9,9 @@ use gui::debug_data::{
 use render::{cull, cull::Frustum, Camera, EntityDraw};
 use std::collections::HashSet;
 
+/// Visible section coordinates plus the frustum they were culled against.
+type ViewSections = (HashSet<(i32, i32, i32)>, Frustum);
+
 /// Mesh workers of the renderer, vanilla's free chunk builders (`aB`).
 const MESH_WORKERS: usize = 2;
 
@@ -76,9 +79,20 @@ impl App {
         feet: (i32, i32),
         draws: &[EntityDraw],
     ) -> (HashSet<(i32, i32, i32)>, usize) {
-        let Some(r) = self.renderer.as_ref() else {
+        let Some((sections, frustum)) = self.view_sections(cam, feet) else {
             return (HashSet::new(), 0);
         };
+        let eye = cam.pos;
+        let rendered = draws
+            .iter()
+            .filter(|d| entity_in_view(d, eye, &sections, &frustum))
+            .count();
+        (sections, rendered)
+    }
+
+    /// `setupTerrain`: the sections that survive frustum and cave culling, with the frustum.
+    pub(super) fn view_sections(&self, cam: &Camera, feet: (i32, i32)) -> Option<ViewSections> {
+        let r = self.renderer.as_ref()?;
         let d = self.ui.settings.render_distance;
         let (w, h) = r.size();
         let far = f64::from(d) * 16.0 * std::f64::consts::SQRT_2;
@@ -101,12 +115,7 @@ impl App {
         let sections = cull::visible_sections(cam, &frustum, feet, d, facings, |cx, sy, cz| {
             r.section_visibility(cx, sy, cz)
         });
-        let eye = cam.pos;
-        let rendered = draws
-            .iter()
-            .filter(|d| entity_in_view(d, eye, &sections, &frustum))
-            .count();
-        (sections, rendered)
+        Some((sections, frustum))
     }
 
     /// `getDebugInfoRenders`: the visible sections that hold blocks over all sections of the view.
@@ -203,7 +212,7 @@ fn process_memory() -> (u64, u64, u64) {
 }
 
 /// `RenderManager.shouldRender` for one entity: in range, in a visible section and inside the frustum.
-fn entity_in_view(
+pub(super) fn entity_in_view(
     d: &EntityDraw,
     eye: [f64; 3],
     sections: &HashSet<(i32, i32, i32)>,

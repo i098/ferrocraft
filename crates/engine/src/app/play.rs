@@ -751,28 +751,6 @@ impl App {
         }
     }
 
-    /// `BossStatus.setBossStatus` for a Wither (id 64, 300 hp) or Ender Dragon (id 63, 200 hp) in the world.
-    fn boss_tick(&mut self) {
-        let boss = self.game.entities.iter().find_map(|e| {
-            let (default, max) = match e.kind {
-                Kind::Mob(64) => ("Wither", 300.0),
-                Kind::Mob(63) => ("Ender Dragon", 200.0),
-                _ => return None,
-            };
-            Some((
-                e.name.clone().unwrap_or_else(|| default.into()),
-                max,
-                e.health?,
-            ))
-        });
-        if let Some((name, max, health)) = boss {
-            self.hud.set_boss(name, (health / max).clamp(0.0, 1.0));
-        }
-        // `WitherRenderer` calls `BossBar.update(entity, true)`; the Ender Dragon passes false.
-        let wither = self.game.entities.iter().any(|e| e.kind == Kind::Mob(64));
-        self.sky_darkness.tick(wither);
-    }
-
     /// `EntityPlayerSP.func_110318_g`: the horse jump charge goes out as `EntityAction` 5 on key release.
     fn send_horse_jump(&mut self) {
         let Some(boost) = self.game.horse_boost.take() else {

@@ -981,6 +981,7 @@ impl App {
             vehicle::snap(&self.game.store, e, d);
             self.seat_rider(e, d, frac);
         }
+        self.see_bosses(&cam, &draws);
         self.mod_drawn = mod_world::Drawn::ask(
             self.mods.as_ref(),
             &self.game,

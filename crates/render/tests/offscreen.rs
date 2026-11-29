@@ -1182,6 +1182,8 @@ fn paintings_frames_and_maps_draw() {
         .map(|i| (4 + (i / 128 / 8 + i % 128 / 8) % 140) as u8)
         .collect();
     r.map_update(3, [0, 0, 128, 128], &colors);
+    // The Maps packet of map 3 holds its frame marker (type 1) near the centre.
+    r.map_icons(3, &[(1, -4, 5, 0)]);
     let cam = Camera {
         pos: [8.0, 67.6, -1.0],
         yaw: 0.0,
@@ -1212,6 +1214,27 @@ fn paintings_frames_and_maps_draw() {
             d.class
         );
     }
+    // Only the framed filled map draws a decoration: the green frame marker (type 1).
+    let d = &draws[3];
+    let (cx, cy) = project(&cam, [d.pos[0], d.pos[1], d.pos[2]], 640.0, 360.0);
+    let green = |image: &[u8]| {
+        let mut n = 0;
+        for y in (cy - 20.0).max(0.0) as usize..((cy + 20.0) as usize).min(360) {
+            for x in (cx - 20.0).max(0.0) as usize..((cx + 20.0) as usize).min(640) {
+                let o = (y * 640 + x) * 4;
+                n += usize::from(image[o] < 90 && image[o + 1] > 120 && image[o + 2] < 90);
+            }
+        }
+        n
+    };
+    r.map_icons(3, &[]);
+    r.set_entities(&draws);
+    let bare = r.render_to_rgba(&cam, &[]).2;
+    let (with, without) = (green(&image), green(&bare));
+    assert!(
+        with > without,
+        "the framed map draws its green marker ({with} px, {without} without)"
+    );
 }
 
 /// Primed TNT pulses and flashes white, and a falling block draws its own state

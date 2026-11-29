@@ -1,18 +1,9 @@
-//! `LayerDeadmau5Head`: the ears and the raised name tag of the player named `deadmau5`.
+//! `LayerDeadmau5Head`: the ears of the player named `deadmau5`.
 
 use super::{emit_part, EntityDraw, Model, Part, Skins, Xf};
 use crate::mesh::MeshData;
 
 const NAME: &str = "deadmau5";
-
-/// `Render.renderLivingLabel`: the text of "deadmau5" starts 10 font pixels higher.
-pub(super) fn tag_lift(text: &str) -> f32 {
-    if text == NAME {
-        10.0
-    } else {
-        0.0
-    }
-}
 
 /// Two 6x6x1 ears (skin texture 24, 0) scaled 4/3, at (+-6, -6) px from the head pivot in the head's
 /// own rotation; the layer undoes the head rotation before the ear model applies it again. They draw

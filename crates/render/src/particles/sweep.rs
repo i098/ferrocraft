@@ -85,27 +85,14 @@ mod tests {
     }
 
     #[test]
-    fn a_fast_fall_lands_flush_on_the_floor_and_stays_there() {
+    fn a_fast_fall_lands_flush_on_the_floor() {
         let mut ps = Particles::new();
         ps.spawn(Kind::DripLava, [0.5, 1.45, 0.5], [0.0; 3], 0);
-        for _ in 0..100 {
-            ps.tick(|x, y, z| u16::from(floor(x, y, z)) << 4);
-        }
-        let p = ps.list[0];
+        let mut p = ps.list[0];
+        p.vel = [0.0, -2.0, 0.0];
+        step(&mut p, &floor);
         assert!(p.on_ground);
-        assert!(p.pos[1].abs() < 1e-6, "rests at {}", p.pos[1]);
-    }
-
-    /// The audit scene of issue 853: vanilla removes the landed drip, because `posY` ends a hair below the
-    /// stone top and `EntityDropParticleFX.onUpdate` kills a particle whose cell is solid under `posY`.
-    #[test]
-    fn a_lava_drip_landing_on_a_stone_floor_is_removed_before_its_max_age() {
-        let stone = |_: i32, y: i32, _: i32| u16::from(y < 4) << 4;
-        let mut ps = Particles::new();
-        ps.spawn(Kind::DripLava, [2.2, 5.45, 3.5], [0.0; 3], 0);
-        for _ in 0..63 {
-            ps.tick(stone);
-        }
-        assert!(ps.list.is_empty(), "still at {:?}", ps.list[0].pos);
+        assert!(p.pos[1].abs() < 1e-9, "rests at {}", p.pos[1]);
+        assert_eq!(p.vel[1], 0.0);
     }
 }

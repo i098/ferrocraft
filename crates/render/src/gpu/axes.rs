@@ -1,13 +1,13 @@
 //! `EntityRenderer.drawDebugAxes`: while F3 shows the full debug screen the client draws three world axes
 //! 0.1 in front of the camera, after the hand and ignoring its depth (vanilla clears it), in place of the crosshair. The view is
 //! `translate(0, 0, -0.1)`, the pitch, the yaw and the hand projection: no bobbing, no hurt tilt. Each axis is a box
-//! outline of 2 px lines (`glLineWidth(2.0)`, drawn here as two 1 px lines because wgpu has no line width; the vertical green box is one pixel wide as in the vanilla client): x red 0.005 long, z blue 0.005 long, y green 0.0033 long, each 0.0001 wide.
+//! outline of 1 px lines (`GL11.glLineWidth(1.0)`): x red 0.005 long, z blue 0.005 long, y green 0.0033 long, each 0.0001 wide.
 
 use super::*;
 
 /// Edges of three boxes, two vertices each.
 const EDGE_VERTICES: usize = 3 * 12 * 2;
-/// Every edge is drawn twice, one pixel apart.
+/// Every edge is drawn twice.
 pub(super) const VERTICES: u32 = EDGE_VERTICES as u32 * 2;
 const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
@@ -56,7 +56,8 @@ impl Axes {
         }
     }
 
-    /// The lines projected on the CPU into clip space (the shader then uses an identity matrix) and widened to 2 px.
+    /// The lines projected on the CPU into clip space (the shader then uses an identity matrix): the ends of the
+    /// y-major lines moved to the pixels GL paints, each line drawn on two pixel rows or on one pixel column.
     pub fn write(&self, queue: &wgpu::Queue, cam: &Camera, size: (u32, u32)) {
         if !self.on {
             return;
@@ -87,19 +88,74 @@ const IDENTITY: [[f32; 4]; 4] = [
     [0.0, 0.0, 0.0, 1.0],
 ];
 
+/// `a`'s end that sits at major-axis pixel coordinate `from`, moved along the line to `to`; `b` is the other end at `other`.
+fn slide(a: [f32; 3], b: [f32; 3], (from, other, to): (f32, f32, f32)) -> [f32; 3] {
+    let t = (to - from) / (other - from);
+    [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * t)
+}
+
+/// GL's line rule at the end `p` of a line that goes on to `q`, both in pixels: the end's pixel is painted when
+/// the sum of both axis distances from its centre to the line is below 0.5, that is when the line reaches the
+/// diamond inside the pixel.
+fn gl_paints(p: [f32; 2], q: [f32; 2]) -> bool {
+    let c = p.map(|v| v.floor() + 0.5);
+    let d = |r: [f32; 2]| (r[0] - c[0]).abs() + (r[1] - c[1]).abs();
+    let mut best = d(p).min(d(q));
+    for k in 0..2 {
+        // A zero divisor gives inf or NaN, which never changes `best`.
+        let t = (c[k] - p[k]) / (q[k] - p[k]);
+        if (0.0..=1.0).contains(&t) {
+            best = best.min(d([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]));
+        }
+    }
+    best < 0.5
+}
+
+/// The ends of a y-major edge moved along the line to where GL stops painting. GL paints the pixel of an end
+/// when the line reaches the diamond inside it. The renderers measured here leave that pixel out for a line
+/// that stops short of the pixel centre at its second vertex: the green axis of the vanilla client is one
+/// pixel longer at its tip. An end that stops short of the centre of its pixel moves a quarter pixel past it
+/// when GL paints it.
+fn reach_pixels(na: [f32; 3], nb: [f32; 3], size: [f32; 2]) -> ([f32; 3], [f32; 3]) {
+    let px = |n: [f32; 3]| [0, 1].map(|k| n[k] * size[k] / 2.0 + size[k] / 2.0);
+    let (pa, pb) = (px(na), px(nb));
+    let reach = |p: [f32; 2], q: [f32; 2]| {
+        let dir = (q[1] - p[1]).signum();
+        let centre = p[1].floor() + 0.5;
+        if (centre - p[1]) * dir < 0.0 && gl_paints(p, q) {
+            centre - 0.25 * dir
+        } else {
+            p[1]
+        }
+    };
+    let (a, b) = (reach(pa, pb), reach(pb, pa));
+    (
+        slide(na, nb, (pa[1], pb[1], a)),
+        slide(na, nb, (pa[1], pb[1], b)),
+    )
+}
+
 /// One edge's clip-space ends as NDC positions, and the same ends moved one pixel across the minor axis.
-/// x-major edges cover two pixel rows: GL takes the pixels whose centres lie within 1 px of the line, so the second
+/// x-major edges cover two pixel rows: the vanilla client paints two rows for the red box, so the second
 /// copy sits one pixel toward the nearer side. The vanilla client's y-major edges (the green axis) were measured
 /// one pixel wide, on the column left of a line that falls on a pixel boundary: both copies snap to that column.
+/// The second copy of a y-major edge runs the other way: Mesa GL leaves out the end pixel of a line at its second
+/// vertex, so each end is the first vertex of one copy.
+/// x-major edges keep their projected ends: the red line of the vanilla client already matches them.
 fn widen_edge(ends: [[f32; 4]; 2], (w, h): (f32, f32)) -> ([[f32; 3]; 2], [[f32; 3]; 2]) {
     let ndc = |c: [f32; 4]| [c[0] / c[3], c[1] / c[3], c[2] / c[3]];
     let [na, nb] = ends.map(ndc);
     let x_major = ((nb[0] - na[0]) * w).abs() >= ((nb[1] - na[1]) * h).abs();
+    let (na, nb) = if x_major {
+        (na, nb)
+    } else {
+        reach_pixels(na, nb, [w, h])
+    };
     if !x_major {
         let px = (na[0] + nb[0]) * w / 4.0 + w / 2.0;
         let x = ((px - 0.01).ceil() - 0.5) * 2.0 / w - 1.0;
         let snap = |n: [f32; 3]| [x, n[1], n[2]];
-        return ([snap(na), snap(nb)], [snap(na), snap(nb)]);
+        return ([snap(na), snap(nb)], [snap(nb), snap(na)]);
     }
     let centre = (na[1] + nb[1]) * h / 4.0;
     let sign = if centre - centre.floor() <= 0.5 {
@@ -216,5 +272,25 @@ mod tests {
         let out = widen(&[v(0.0, -0.1), v(0.0, 0.1)], &IDENTITY, (100, 100));
         let column = |x: f32| ((x + 1.0) * 50.0).floor();
         assert!(out.iter().all(|p| column(p.pos[0]) == 49.0));
+    }
+
+    #[test]
+    fn a_vertical_line_gets_the_pixels_gl_paints_at_both_ends() {
+        let v = |x: f32, y: f32| Vertex {
+            pos: [x, y, 0.5],
+            uv: [0.0; 2],
+            color: [1.0; 4],
+            light: [1.0; 2],
+        };
+        // On 100 px, y = 0.208 is row 60.4 on the centre column: GL paints row 60, so the end moves to 60.75.
+        let out = widen(&[v(-0.01, -0.2), v(-0.01, 0.208)], &IDENTITY, (100, 100));
+        assert!((out[0].pos[1] + 0.2).abs() < 1.0e-5);
+        assert!((out[1].pos[1] - 0.215).abs() < 1.0e-5);
+        // The second copy starts at that end.
+        assert!((out[2].pos[1] - 0.215).abs() < 1.0e-5);
+        assert!((out[3].pos[1] + 0.2).abs() < 1.0e-5);
+        // The same end 0.3 px off its centre column does not reach the diamond: the end stays.
+        let out = widen(&[v(0.0, -0.2), v(0.204, 0.204)], &IDENTITY, (100, 100));
+        assert!((out[1].pos[1] - 0.204).abs() < 1.0e-5);
     }
 }

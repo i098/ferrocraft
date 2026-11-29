@@ -42,11 +42,12 @@ impl Kind {
         }
     }
 
-    /// `Entity.getMountedYOffset`: where a rider sits above the entity's feet. Boats and minecarts seat it
-    /// 0.3 below their feet line; the rest use three quarters of their height.
+    /// `Entity.getMountedYOffset`: where a rider sits above the entity's feet. A boat seats it 0.3 below
+    /// its feet line, a minecart exactly on it; the rest use three quarters of their height.
     pub fn mounted_y_offset(self) -> f64 {
         match self {
-            Kind::Object(1 | 10..=12) => f64::from(-0.3f32),
+            Kind::Object(1) => -0.3,
+            Kind::Object(10..=12) => 0.0,
             _ => f64::from(self.size().1) * 0.75,
         }
     }
@@ -2008,6 +2009,13 @@ mod tests {
         horse.anim.horse.tick(0);
         horse.anim.horse.tick(0);
         assert!(horse.rider_seat(horse.pos, 0.0)[0] < 0.315);
+    }
+
+    /// Oracle: the 1.8.9 client jar. `EntityMinecart.getMountedYOffset` returns 0.0, `EntityBoat` -0.3.
+    #[test]
+    fn cart_seats_its_rider_on_its_feet_line() {
+        assert_eq!(Kind::Object(10).mounted_y_offset(), 0.0);
+        assert_eq!(Kind::Object(1).mounted_y_offset(), -0.3);
     }
 
     /// Oracle: `EntityHanging.updateBoundingBox` and `EntityLeashKnot.updateBoundingBox` worked by hand for

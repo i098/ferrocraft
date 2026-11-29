@@ -2023,13 +2023,13 @@ impl TagView<'_> {
         let c: Vec<f32> = (0..4)
             .map(|r| m[0][r] * p[0] + m[1][r] * p[1] + m[2][r] * p[2] + m[3][r])
             .collect();
-        // `Render.renderLivingLabel`: the text of "deadmau5" starts 10 font pixels higher.
-        let lift = ears::tag_lift(text);
+        // 1.8.9 `renderLivingLabel` tests for "deadmau5", but gets `getFormattedText()` (ends in a reset
+        // code), so the test never matches and no tag is lifted.
         let scale = 0.026_666_67 * self.px_per_block / c[3];
         (c[3] > 0.0).then(|| NameTag {
             screen: [
                 (c[0] / c[3] * 0.5 + 0.5) * self.size[0],
-                (0.5 - c[1] / c[3] * 0.5) * self.size[1] - lift * scale,
+                (0.5 - c[1] / c[3] * 0.5) * self.size[1],
             ],
             scale,
             anchor,
@@ -2613,24 +2613,6 @@ pub(crate) mod tests {
         })[0];
         assert!((child.anchor[1] - (0.9 + 0.5 - 0.45)).abs() < 1e-6);
         assert!(tag(&|d| d.ridden = true).is_empty());
-    }
-
-    #[test]
-    fn deadmau5_tag_sits_ten_font_pixels_higher() {
-        let id = [
-            [1.0, 0.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-            [0.0, 0.0, 0.0, 1.0],
-        ];
-        let tag = |name: &str| {
-            let mut d = steve();
-            d.pos = [0.0, 0.0, -10.0];
-            d.name = Some(name.into());
-            nametags(&[d], [0.0; 3], &flip(id), 70.0, 800.0, 600.0).remove(0)
-        };
-        let (plain, mau) = (tag("deadmau6"), tag("deadmau5"));
-        assert!((plain.screen[1] - mau.screen[1] - 10.0 * mau.scale).abs() < 1e-3);
     }
 
     fn boxes(m: &Model) -> Vec<([f32; 3], [f32; 3])> {

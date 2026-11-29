@@ -19,6 +19,7 @@ pub(super) fn variant(state: u16, nb: Nb) -> Found {
         145 => anvil(meta, facing),
         34 => piston_head(meta),
         69 => lever(meta),
+        77 | 143 => button(id, meta),
         70 | 72 => pressure_plate(id, meta),
         147 | 148 => weighted_plate(id, meta),
         65 => ladder(meta),
@@ -256,6 +257,15 @@ fn lever(meta: usize) -> Found {
         "down_x", "east", "west", "south", "north", "up_z", "up_x", "down_z",
     ][meta & 7];
     Some(("lever", format!("facing={dir},powered={}", meta & 8 != 0)))
+}
+
+/// `BlockButton`: `facing` is the side the button looks at; meta 0 is the ceiling, 5 the floor.
+fn button(id: u16, meta: usize) -> Found {
+    let dir = ["down", "east", "west", "south", "north", "up"][(meta & 7).min(5)];
+    Some((
+        ["stone_button", "wooden_button"][usize::from(id == 143)],
+        format!("facing={dir},powered={}", meta & 8 != 0),
+    ))
 }
 
 fn pressure_plate(id: u16, meta: usize) -> Found {

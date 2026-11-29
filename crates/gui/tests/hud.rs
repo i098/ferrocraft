@@ -147,9 +147,11 @@ fn draws_hud_to_png() {
     let top_right = (5 * w + (w - 5)) as usize * 4;
     assert_eq!(sky, bare[top_right..][..4], "top-right is plain sky");
     // `GuiOverlayDebug.renderDebugInfoLeft` fills from GUI (1, 1) with 0x90505050; the scale is 2.
+    // The fog on the sky plane changes with the view angle, so the corner has its own reference.
+    let corner = (w + 1) as usize * 4;
     assert_eq!(
-        at(1, 1),
-        sky,
+        at(1, 1)[..],
+        bare[corner..][..4],
         "nothing is drawn left of or above GUI (1, 1)"
     );
     let alpha = f32::from(0x90_u8) / 255.0;

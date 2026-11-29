@@ -511,7 +511,11 @@ fn horizon(env: &Environment) -> f64 {
     }
 }
 
-/// Sky plane, sunrise glow, stars, sun, moon and the dark discs, with the camera at `eye`.
+/// `EntityPlayer.getEyeHeight` standing: the height of the camera above the sky center.
+const EYE_HEIGHT: f64 = 1.62;
+
+/// Sky plane, sunrise glow, stars, sun, moon and the dark discs, with the camera at `eye`;
+/// the sky is centered on the feet, one eye height below it.
 /// `solid` (the sky plane) and `dark` are drawn in the world fog, `dark` last; `blend` is alpha
 /// blended and `additive` adds, both unfogged.
 #[derive(Default)]
@@ -537,6 +541,13 @@ pub fn build_sky(env: &Environment, s: &SkyState, eye: [f64; 3]) -> SkyLayers {
     if !env.dimension.is_natural() {
         return SkyLayers::default();
     }
+    // `orientCamera` ends with `translate(0, -eyeHeight, 0)` and `setupTerrain` places chunks
+    // from the feet, so `renderSky` draws around the feet: the sky center sits one eye height
+    // under the camera and the sun lands 1.62 / 100 rad below its eye-centered place.
+    // shortcut: sneaking (1.54) and spectated entities keep 1.62, an error under 1 px;
+    // upgrade by giving the camera its eye height.
+    let d0 = eye[1] - horizon(env);
+    let eye = [eye[0], eye[1] - EYE_HEIGHT, eye[2]];
     let mut solid = SkyGeometry::default();
     let mut blend = SkyGeometry::default();
     let mut additive = SkyGeometry::default();
@@ -544,9 +555,8 @@ pub fn build_sky(env: &Environment, s: &SkyState, eye: [f64; 3]) -> SkyLayers {
     let sky = [s.sky[0], s.sky[1], s.sky[2], 1.0];
     sky_plane(&mut solid, 16.0, eye, sky);
 
-    // `renderSky` after the stars: below the horizon a black plane 4 blocks under the eye and a
-    // black shaft around the eye, then always the lower disc at the horizon height.
-    let d0 = eye[1] - horizon(env);
+    // `renderSky` after the stars: below the horizon a black plane 4 blocks under the sky center
+    // and a black shaft around it, then always the lower disc `d0` under the center.
     if d0 < 0.0 {
         let black = [0.0, 0.0, 0.0, 1.0];
         sky_plane(&mut dark, -4.0, eye, black);
@@ -578,7 +588,7 @@ pub fn build_sky(env: &Environment, s: &SkyState, eye: [f64; 3]) -> SkyLayers {
             );
         }
     }
-    // The lower disc sits at the horizon height whatever the eye height.
+    // The lower disc sits at the horizon height minus the eye height.
     let lower = [
         s.sky[0] * 0.2 + 0.04,
         s.sky[1] * 0.2 + 0.04,
@@ -956,6 +966,42 @@ mod tests {
         };
         let (clear, rain, storm) = (at(0.0, 0.0), at(1.0, 0.0), at(1.0, 1.0));
         assert!(rain[0] < clear[0] && storm[0] < rain[0]);
+    }
+
+    /// `renderSky` is centered on the feet: at noon the sun is 100 blocks over a point one eye
+    /// height under the camera, which is what puts it 8 px under an eye-centered sun at 720p.
+    #[test]
+    fn sky_is_centered_one_eye_height_under_the_camera() {
+        let env = Environment {
+            world_time: 6000,
+            ..Environment::default()
+        };
+        let layers = build_sky(&env, &env.sky_state(0.8, [0.0; 3]), [10.0, 100.0, 20.0]);
+        let sun = &layers.additive.vertices[..4];
+        let mean = |axis: usize| sun.iter().map(|v| v.pos[axis]).sum::<f32>() / 4.0;
+        assert!(
+            (mean(1) - (100.0 - 1.62 + 100.0)).abs() < 1e-3,
+            "{}",
+            mean(1)
+        );
+        assert!((mean(0) - 10.0).abs() < 1e-3 && (mean(2) - 20.0).abs() < 1e-3);
+    }
+
+    /// `renderSky` measures the height over the horizon from the eye, but places the dark discs
+    /// from the feet: the black plane and shaft show only under the horizon, and the lower disc
+    /// sits one eye height under it.
+    #[test]
+    fn dark_discs_measure_the_horizon_from_the_eye() {
+        let env = Environment::default();
+        let sky = env.sky_state(0.8, [0.0; 3]);
+        // Over the horizon the dark layer holds the lower disc alone; under it the black plane,
+        // the four shaft walls and the two caps come first.
+        for (eye_y, n) in [(63.5, 4), (62.5, 32)] {
+            let dark = build_sky(&env, &sky, [0.0, eye_y, 0.0]).dark;
+            assert_eq!(dark.vertices.len(), n, "eye at {eye_y}");
+            let y = f64::from(dark.vertices[dark.vertices.len() - 4].pos[1]);
+            assert!((y - (63.0 - 1.62)).abs() < 1e-3, "eye at {eye_y}: {y}");
+        }
     }
 
     #[test]

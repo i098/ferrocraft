@@ -2087,7 +2087,7 @@ impl Renderer {
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         self.axes.write(&self.queue, cam, (w, h));
 
-        let layers = build_sky(&env, &sky, cam.pos);
+        let layers = build_sky(&env, &sky, cam.eye());
         let sky_solid = self.upload_geometry(&layers.solid);
         let sky_blend = self.upload_geometry(&layers.blend);
         let sky_add = self.upload_geometry(&layers.additive);

@@ -829,7 +829,13 @@ impl App {
         l.prev_body_yaw = l.body_yaw;
         let aim = world::body::player_aim(l.body_yaw, p.yaw, [dx, dz], self.game.swing.active());
         l.body_yaw = world::body::body_movement(l.body_yaw, p.yaw, aim);
-        let dy = p.pos[1] - self.game.prev_pos[1];
+        // A rider still runs `moveEntityWithHeading`, so gravity leaves it `motionY` -0.0784 (0.08 then
+        // drag 0.98) while `updateRiderPosition` keeps the position: `cameraPitch` follows that fall.
+        let dy = if self.game.vehicle.is_some() {
+            -0.08 * f64::from(0.98f32)
+        } else {
+            p.pos[1] - self.game.prev_pos[1]
+        };
         let alive = self.game.health > 0.0;
         self.view_bob.tick([dx, dy, dz], p.on_ground, alive);
     }

@@ -34,7 +34,7 @@ const NORMALS: [[f32; 3]; 6] = [
 ];
 
 /// Blockstates this renderer draws from their models, by name.
-const BLOCKSTATES: [&str; 38] = [
+const BLOCKSTATES: [&str; 39] = [
     "dragon_egg",
     "torch",
     "redstone_torch",
@@ -73,6 +73,7 @@ const BLOCKSTATES: [&str; 38] = [
     "mossy_cobblestone_wall",
     "glass_pane",
     "bed",
+    "farmland",
 ];
 /// The other door blockstates, one per wood.
 const WOOD_DOORS: [&str; 5] = [

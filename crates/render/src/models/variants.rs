@@ -23,6 +23,7 @@ pub(super) fn variant(state: u16, nb: Nb) -> Found {
         70 | 72 => pressure_plate(id, meta),
         147 | 148 => weighted_plate(id, meta),
         65 => ladder(meta),
+        60 => Some(("farmland", format!("moisture={}", meta & 7))),
         120 => end_portal_frame(meta, facing),
         131 => tripwire_hook(meta, facing),
         _ => connected_variant(state, facing, nb),

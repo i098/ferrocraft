@@ -2228,6 +2228,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_sneaking_cape_pivots_two_model_pixels_down() {
+        // `ModelRenderer.render` adds the 2 px `rotationPointY` before the cape's rotations, so the
+        // sneak pitch foreshortens the shift to about 0.024 block. Without the pivot this is zero.
+        let mut d = steve();
+        d.look.local = true; // no `RenderPlayer` sneak drop: only the pivot moves
+        let mut mean_y = |sneaking: bool| {
+            d.sneaking = sneaking;
+            let mut out = MeshData::default();
+            emit_cape(&mut out, &Xf::new(&d, false), &d, CapeSway::default(), 0.0);
+            out.vertices.iter().map(|v| v.pos[1]).sum::<f32>() / out.vertices.len() as f32
+        };
+        let drop = mean_y(false) - mean_y(true);
+        assert!(
+            (0.018..0.030).contains(&drop),
+            "cape mean drop {drop}, expected about 0.024 block"
+        );
+    }
+
+    #[test]
     fn invisible_player_keeps_armor_but_not_the_body() {
         let count = |d: &EntityDraw| {
             build(std::slice::from_ref(d), &Skins::flat(), |_| [1.0, 1.0])

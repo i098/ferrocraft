@@ -19,14 +19,15 @@ pub(super) const RED_MUSHROOM: (i16, i16) = (40, BLOCK_FORM);
 const MOOSHROOM: u8 = 96;
 
 /// The face of each quad of the red mushroom model, as `BakedQuad.getFace` gives it to
-/// `renderModelBrightnessColorQuads`: the planes of `cross.json` turn 45 degrees, and the axis
-/// their face keeps the larger part of wins, so the first plane is north and south, the second
-/// west and east. The mesh holds the quads in that order.
+/// `renderModelBrightnessColorQuads`. `FaceBakery.getFacingFromVertexData` takes the first of
+/// `EnumFacing.values()` with the largest dot product, and a plane turned 45 degrees ties its two
+/// axes, so north and south win over west and east. The mesh holds the quads in the order of
+/// `cross.json`: first plane north and south, second plane west and east.
 pub(super) const FACES: [V3; 4] = [
     [0.0, 0.0, -1.0],
     [0.0, 0.0, 1.0],
-    [-1.0, 0.0, 0.0],
-    [1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0],
+    [0.0, 0.0, -1.0],
 ];
 
 /// What the two lights of `RenderHelper.enableStandardItemLighting` leave of a block drawn at

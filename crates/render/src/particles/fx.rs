@@ -25,7 +25,10 @@ pub(super) fn move_fx(p: &mut Particle, solid: &impl Fn(i32, i32, i32) -> bool) 
         step(p, solid);
         creep_on_floor(p);
     } else {
-        p.pos = [0, 1, 2].map(|i| p.pos[i] + p.vel[i]);
+        // `moveEntity` with `noClip` resets the position to the centre of the bounding box, which the spawn
+        // jitter never moved: the jitter shows on the first draw only, then the flame sits at `origin`.
+        p.origin = [0, 1, 2].map(|i| p.origin[i] + p.vel[i]);
+        p.pos = p.origin;
     }
     p.vel = p.vel.map(|v| v * p.drag);
 }
@@ -59,7 +62,7 @@ impl Particles {
         }
     }
 
-    /// `EntityFlameFX`: motion `base * 0.01 + packet`, each axis moved by `(rand - rand) * 0.05`.
+    /// `EntityFlameFX`: motion `base * 0.01 + packet`, each axis moved by `(rand - rand) * 0.05` (the box stays).
     pub(super) fn flame(&mut self, pos: [f64; 3], motion: [f64; 3]) -> Particle {
         let mut p = self.base(pos, [0.0; 3], sheet(48));
         p.vel = [0, 1, 2].map(|i| p.vel[i] * SMALL + motion[i]);

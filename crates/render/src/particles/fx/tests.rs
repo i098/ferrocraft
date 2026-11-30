@@ -39,9 +39,9 @@ fn flame_starts_within_a_twentieth_of_a_block_and_ignores_blocks() {
         .all(|p| (0..3).all(|i| (p.pos[i] - 5.0).abs() <= 0.05)));
     let mut p = ps.list[0];
     p.vel = [0.0, -0.5, 0.0];
-    let at = p.pos;
     super::move_fx(&mut p, &|_, _, _| true);
-    assert!((p.pos[1] - (at[1] - 0.5)).abs() < 1e-12);
+    // The jitter is gone after the first move: the flame sits on the spawn point plus its motion.
+    assert_eq!(p.pos, [5.0, 4.5, 5.0]);
 }
 
 #[test]

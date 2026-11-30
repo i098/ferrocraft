@@ -15,7 +15,7 @@ import java.util.UUID;
  * HUD mods read them: the debug FPS, the player's position, rotation, health, inventory, armor and effects, the
  * player-list entry that holds the ping, the server data, and the biome that the world returns at the player.
  *
- * <p>Message, after the tag 'M': i32 fps, i32 ping, f64 x, y, z, f32 yaw, f32 pitch, u8 biome, f32 health, u8 held,
+ * <p>Message, after the tag 'M': i32 fps, i32 ping, f64 x, y, z, f32 yaw, f32 pitch, u8 biome, f32 health, then the {@link Vitals} fields (u8 game mode, f32 max health, f32 absorption, u8 mount flag, f32 mount health, f32 mount max health), u8 held,
  * u16 effect count and per effect i8 id, i8 amplifier, i32 ticks; 40 stacks (36 mainInventory, then 4 armorInventory
  * from the boots) as i16 item id (-1 empty), i8 count, i16 damage; u16 length and UTF-8 bytes of the server address.
  */
@@ -31,14 +31,15 @@ final class Mirror {
     private final Map<Object, Object> effects;
     private final Object listItem = R.alloc("net.minecraft.network.play.server.S38PacketPlayerListItem");
     private final Object gameProfile;
-    private final Object survival = R.get(R.cls("net.minecraft.world.WorldSettings$GameType"), "SURVIVAL");
     private final byte[] biomes;
+    private final Vitals vitals;
     private String server = "";
 
     @SuppressWarnings("unchecked")
     Mirror(Object mc, Object player) {
         this.mc = mc;
         this.player = player;
+        this.vitals = new Vitals(mc, player);
         this.gameProfile = R.get(player, "field_146106_i");
         this.uuid = (UUID) R.call(gameProfile, "getId");
         R.set(player, "field_96093_i", uuid); // entityUniqueID, which getUniqueID returns
@@ -81,6 +82,7 @@ final class Mirror {
         float pitch = in.readFloat();
         int biome = in.readUnsignedByte();
         float health = in.readFloat();
+        vitals.apply(in);
         int held = in.readUnsignedByte();
 
         R.set(R.cls("net.minecraft.client.Minecraft"), "field_71470_ab", fps); // debugFPS
@@ -94,7 +96,7 @@ final class Mirror {
         R.set(player, "field_70126_B", yaw);
         R.set(player, "field_70125_A", pitch);
         R.set(player, "field_70127_C", pitch);
-        R.call(player, "func_70606_j", health); // setHealth
+        R.call(player, "func_70606_j", health); // setHealth: after vitals set the max health
         Arrays.fill(biomes, (byte) biome);
         R.set(inventory, "field_70461_c", held); // currentItem
 
@@ -123,7 +125,7 @@ final class Mirror {
             R.set(mc, "field_71422_O", address.isEmpty() ? null : R.neu("net.minecraft.client.multiplayer.ServerData", "Server", address, false)); // currentServerData
         }
 
-        Object data = R.neu("net.minecraft.network.play.server.S38PacketPlayerListItem$AddPlayerData", listItem, gameProfile, ping, survival, null);
+        Object data = R.neu("net.minecraft.network.play.server.S38PacketPlayerListItem$AddPlayerData", listItem, gameProfile, ping, vitals.gameType(), null);
         players.put(uuid, R.neu("net.minecraft.client.network.NetworkPlayerInfo", data));
     }
 

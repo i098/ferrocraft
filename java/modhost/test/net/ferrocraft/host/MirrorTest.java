@@ -27,6 +27,10 @@ public final class MirrorTest {
             check((Double) R.get(player, "field_70165_t") == 1.5 && (Double) R.get(player, "field_70163_u") == 64.0 && (Double) R.get(player, "field_70161_v") == -2.5, "position");
             check((Float) R.get(player, "field_70177_z") == 90f && (Float) R.get(player, "field_70125_A") == -10f, "rotation");
             check((Float) R.call(player, "func_110143_aJ") == 18.5f, "health"); // getHealth
+            check((Float) R.call(player, "func_110138_aP") == 24f && (Float) R.call(player, "func_110139_bj") == 4f, "max health, absorption"); // getMaxHealth, getAbsorptionAmount
+            check("CREATIVE".equals(String.valueOf(R.get(R.get(mc, "field_71442_b"), "field_78779_k"))), "game mode"); // playerController.currentGameType
+            Object mount = R.get(player, "field_70154_o"); // ridingEntity
+            check(mount != null && (Float) R.call(mount, "func_110143_aJ") == 12f && (Float) R.call(mount, "func_110138_aP") == 30f, "mount health");
             Object handler = R.get(player, "field_71174_a");
             UUID uuid = (UUID) R.call(player, "func_110124_au"); // getUniqueID
             Object info = R.call(handler, "func_175102_a", uuid); // getPlayerInfo
@@ -71,6 +75,12 @@ public final class MirrorTest {
         w.writeFloat(-10f);
         w.writeByte(5); // taiga
         w.writeFloat(18.5f);
+        w.writeByte(1); // creative
+        w.writeFloat(24f);
+        w.writeFloat(4f);
+        w.writeByte(1); // riding
+        w.writeFloat(12f);
+        w.writeFloat(30f);
         w.writeByte(2); // held slot
         w.writeShort(1);
         w.writeByte(1);

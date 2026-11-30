@@ -1886,7 +1886,7 @@ pub(crate) fn add_box(
                 tf(corners[0]),
                 tf(std::array::from_fn(|i| corners[0][i] + normal[i])),
             );
-            mooshroom::gl_light(sub(b, a))
+            mooshroom::gl_light_raw(sub(b, a))
         };
         let mut order = [0usize, 1, 2, 3];
         let e1 = sub(corners[1], corners[0]);
@@ -1894,12 +1894,13 @@ pub(crate) fn add_box(
         if dot(cross(e1, e2), normal) < 0.0 {
             order = [0, 3, 2, 1];
         }
+        let lit = color.map(|c| (c * shade).min(1.0));
         let base = out.vertices.len() as u32;
         for i in order {
             out.vertices.push(Vertex {
                 pos: tf(corners[i]),
                 uv: uvs[i],
-                color: [color[0] * shade, color[1] * shade, color[2] * shade, 1.0],
+                color: [lit[0], lit[1], lit[2], 1.0],
                 light: [1.0, 1.0],
             });
         }

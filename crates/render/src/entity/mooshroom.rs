@@ -33,6 +33,12 @@ pub(super) const FACES: [V3; 4] = [
 /// brightness 1 under a world-space normal `n`: ambient 0.4 plus 0.6 per light, each along
 /// `(0.2, 1, -0.7)` and `(-0.2, 1, 0.7)`.
 pub(crate) fn gl_light(n: V3) -> f32 {
+    gl_light_raw(n).min(1.0)
+}
+
+/// [`gl_light`] before the clamp: GL multiplies the vertex color by this sum and clamps each
+/// channel, so a top face (1.37) pushes a dyed tint up before it saturates.
+pub(crate) fn gl_light_raw(n: V3) -> f32 {
     let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
     let n = n.map(|c| c / len);
     let lights = [[0.2_f32, 1.0, -0.7], [-0.2, 1.0, 0.7]];
@@ -43,7 +49,7 @@ pub(crate) fn gl_light(n: V3) -> f32 {
             ((n[0] * l[0] + n[1] * l[1] + n[2] * l[2]) / ll).max(0.0)
         })
         .sum();
-    (0.4 + 0.6 * lit).min(1.0)
+    0.4 + 0.6 * lit
 }
 
 fn shows(d: &EntityDraw) -> bool {
@@ -116,9 +122,38 @@ mod tests {
     #[test]
     fn the_gl_light_shades_the_faces_like_vanilla() {
         assert!((gl_light([0.0, 1.0, 0.0]) - 1.0).abs() < 1e-6);
+        assert!((gl_light_raw([0.0, 1.0, 0.0]) - 1.3696).abs() < 1e-3);
         assert!((gl_light([0.0, 0.0, -1.0]) - 0.7395).abs() < 1e-3);
         assert!((gl_light([1.0, 0.0, 0.0]) - 0.4969).abs() < 1e-3);
         assert!((gl_light([0.0, -1.0, 0.0]) - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_dyed_top_face_lights_past_one_before_each_channel_clamps() {
+        let mut out = crate::mesh::MeshData::default();
+        let up = |p: V3| [p[0], -p[1], p[2]];
+        let orange = [0.85, 0.5, 0.2];
+        super::super::add_box(
+            &mut out,
+            &up,
+            [0.0; 3],
+            [2.0; 3],
+            [2.0; 3],
+            (0.0, 0.0),
+            false,
+            0.0,
+            orange,
+            [64.0; 2],
+        );
+        let top = out
+            .vertices
+            .iter()
+            .map(|v| v.color)
+            .max_by(|a, b| a[0].total_cmp(&b[0]))
+            .unwrap();
+        // Red saturates; green and blue keep the 1.3696 light of a top face (vanilla row 390: 245, 167, 67).
+        assert_eq!(top[0], 1.0);
+        assert!((top[1] - 0.5 * 1.3696).abs() < 1e-3 && (top[2] - 0.2 * 1.3696).abs() < 1e-3);
     }
 
     #[test]

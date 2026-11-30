@@ -1397,7 +1397,7 @@ impl Renderer {
             .get(&(x >> 4, z >> 4))
             .and_then(|m| m.light.as_ref())
             .map_or([0.0; 2], |l| {
-                let (s, b) = l.get(x & 15, y, z & 15);
+                let (s, b) = l.get(x & 15, y.max(0), z & 15);
                 [f32::from(s) / 15.0, f32::from(b) / 15.0]
             })
     }

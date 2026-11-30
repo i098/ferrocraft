@@ -5,6 +5,7 @@
 use crate::assets::AssetSource;
 use crate::mesh::face_uv;
 use crate::shapes::quarter;
+use element::{parse_element, Element, Face};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -128,87 +129,12 @@ pub struct Models {
     textures: Vec<Arc<str>>,
 }
 
-struct Face {
-    uv: [f32; 4],
-    turns: usize,
-    tex: String,
-    cull: Option<usize>,
-    tint: bool,
-}
-
-struct Element {
-    from: [f32; 3],
-    to: [f32; 3],
-    rot: Option<([f32; 3], usize, f32, bool)>,
-    shade: bool,
-    faces: [Option<Face>; 6],
-}
-
 #[derive(Clone)]
 struct Model {
     textures: HashMap<String, String>,
     elements: std::rc::Rc<Vec<Element>>,
     /// `ModelBlock.ambientOcclusion`, inherited from the parent chain.
     ao: bool,
-}
-
-fn vec3(v: &Value) -> Option<[f32; 3]> {
-    let a = v.as_array()?;
-    Some([0, 1, 2].map(|i| a.get(i).and_then(Value::as_f64).unwrap_or(0.0) as f32))
-}
-
-fn face_index(name: &str) -> Option<usize> {
-    FACE_NAMES.iter().position(|n| *n == name)
-}
-
-/// `BlockPart.func_178236_a`: the `uv` a face gets when the JSON gives none.
-fn default_uv(face: usize, from: [f32; 3], to: [f32; 3]) -> [f32; 4] {
-    match face {
-        0 | 1 => [from[0], from[2], to[0], to[2]],
-        2 | 3 => [from[0], 16.0 - to[1], to[0], 16.0 - from[1]],
-        _ => [from[2], 16.0 - to[1], to[2], 16.0 - from[1]],
-    }
-}
-
-fn parse_element(e: &Value) -> Option<Element> {
-    let (from, to) = (vec3(e.get("from")?)?, vec3(e.get("to")?)?);
-    let rot = e.get("rotation").and_then(|r| {
-        let name = r.get("axis")?.as_str()?;
-        let axis = ["x", "y", "z"].iter().position(|a| *a == name)?;
-        let angle = r.get("angle")?.as_f64()? as f32;
-        let rescale = r.get("rescale").and_then(Value::as_bool) == Some(true);
-        Some((vec3(r.get("origin")?)?, axis, angle, rescale))
-    });
-    let mut faces: [Option<Face>; 6] = Default::default();
-    for (name, f) in e.get("faces")?.as_object()? {
-        let Some(i) = face_index(name) else { continue };
-        let uv = f
-            .get("uv")
-            .and_then(Value::as_array)
-            .filter(|a| a.len() == 4)
-            .map(|a| [0, 1, 2, 3].map(|k| a[k].as_f64().unwrap_or(0.0) as f32))
-            .unwrap_or_else(|| default_uv(i, from, to));
-        faces[i] = Some(Face {
-            uv,
-            turns: f.get("rotation").and_then(Value::as_u64).unwrap_or(0) as usize / 90,
-            tex: f.get("texture")?.as_str()?.to_owned(),
-            cull: f
-                .get("cullface")
-                .and_then(Value::as_str)
-                .and_then(face_index),
-            tint: f.get("tintindex").is_some(),
-        });
-    }
-    if faces.iter().all(Option::is_none) {
-        return None;
-    }
-    Some(Element {
-        from,
-        to,
-        rot,
-        shade: e.get("shade").and_then(Value::as_bool) != Some(false),
-        faces,
-    })
 }
 
 /// Reads blockstates and models; keeps each model it has resolved.
@@ -275,11 +201,10 @@ impl Loader<'_> {
             },
             _ => return None,
         };
-        if let Some(t) = json.get("textures").and_then(Value::as_object) {
+        if let Some(t) = json.get("textures") {
+            let t = t.as_object()?;
             for (k, v) in t {
-                if let Some(v) = v.as_str() {
-                    model.textures.insert(k.clone(), v.to_owned());
-                }
+                model.textures.insert(k.clone(), v.as_str()?.to_owned());
             }
         }
         self.models.insert(name.to_owned(), model.clone());
@@ -317,7 +242,10 @@ impl Loader<'_> {
             (angle % 90 == 0).then_some((angle / 90) as u8)
         };
         let (x, y) = (turn("x")?, turn("y")?);
-        let uvlock = spec.get("uvlock").and_then(Value::as_bool) == Some(true);
+        let uvlock = match spec.get("uvlock") {
+            None => false,
+            Some(v) => v.as_bool()?,
+        };
         let mut quads = Vec::new();
         for el in model.elements.iter() {
             for (f, face) in el.faces.iter().enumerate() {
@@ -530,6 +458,7 @@ impl Models {
     }
 }
 
+mod element;
 #[cfg(test)]
 mod tests;
 mod variants;

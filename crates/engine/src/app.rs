@@ -1270,6 +1270,10 @@ impl App {
             pitch: g.pitch,
             biome,
             health: g.health,
+            game_mode: g.gamemode,
+            max_health: g.max_health_of(g.entity_id),
+            absorption: g.absorption,
+            mount_health: g.mount_health(),
             held: g.inv.held,
             effects: g
                 .effects

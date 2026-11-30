@@ -1,7 +1,8 @@
 //! The HUD state mirror: the engine values that HUD mods read from `Minecraft` and `EntityPlayerSP`.
 //!
 //! Rust to Java, once per frame before the `'F'` message, tag `'M'`: i32 FPS, i32 ping in ms, three f64 position,
-//! f32 yaw, f32 pitch, u8 biome id at the feet, f32 health, u8 selected hotbar slot, u16 effect count and per
+//! f32 yaw, f32 pitch, u8 biome id at the feet, f32 health, u8 game mode, f32 max health, f32 absorption, u8 mount flag, f32 mount health, f32 mount max
+//! health (both 0 without a mount), u8 selected hotbar slot, u16 effect count and per
 //! effect i8 id, i8 amplifier, i32 ticks left; then [`SLOTS`] stacks (36 `mainInventory` slots, then the 4
 //! `armorInventory` slots from the boots up) as i16 item id (-1 for an empty slot), i8 count, i16 damage;
 //! last u16 length and UTF-8 bytes of the server address (empty outside a server). All numbers are big-endian.
@@ -37,6 +38,12 @@ pub struct Mirror {
     pub pitch: f32,
     pub biome: u8,
     pub health: f32,
+    /// 0 survival, 1 creative, 2 adventure, 3 spectator.
+    pub game_mode: u8,
+    pub max_health: f32,
+    pub absorption: f32,
+    /// Health and max health of the living vehicle the player rides.
+    pub mount_health: Option<(f32, f32)>,
     /// Selected hotbar slot, 0 to 8.
     pub held: u8,
     pub effects: Vec<Effect>,
@@ -56,6 +63,13 @@ pub fn write(w: &mut impl Write, m: &Mirror) -> io::Result<()> {
     b.extend(m.pitch.to_be_bytes());
     b.push(m.biome);
     b.extend(m.health.to_be_bytes());
+    b.push(m.game_mode);
+    b.extend(m.max_health.to_be_bytes());
+    b.extend(m.absorption.to_be_bytes());
+    let (mount, max) = m.mount_health.unwrap_or_default();
+    b.push(u8::from(m.mount_health.is_some()));
+    b.extend(mount.to_be_bytes());
+    b.extend(max.to_be_bytes());
     b.push(m.held);
     let n = u16::try_from(m.effects.len()).map_err(|_| io::Error::other("too many effects"))?;
     b.extend(n.to_be_bytes());
@@ -101,6 +115,10 @@ mod tests {
             pitch: -10.0,
             biome: 4,
             health: 18.5,
+            game_mode: 1,
+            max_health: 24.0,
+            absorption: 4.0,
+            mount_health: Some((12.0, 30.0)),
             held: 2,
             effects: vec![Effect {
                 id: 1,
@@ -122,6 +140,12 @@ mod tests {
         want.extend((-10.0f32).to_be_bytes());
         want.push(4);
         want.extend(18.5f32.to_be_bytes());
+        want.push(1);
+        want.extend(24.0f32.to_be_bytes());
+        want.extend(4.0f32.to_be_bytes());
+        want.push(1);
+        want.extend(12.0f32.to_be_bytes());
+        want.extend(30.0f32.to_be_bytes());
         want.push(2);
         want.extend(1u16.to_be_bytes());
         want.extend([1, 0]);

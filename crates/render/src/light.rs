@@ -101,9 +101,10 @@ impl Light {
     }
 
     /// `(sky, block)` light levels; `x` and `z` in `-1..=16`.
+    /// Below the world it is the dimension default, as vanilla `ChunkCache.getLightForExt` returns.
     pub fn get(&self, x: i32, y: i32, z: i32) -> (u8, u8) {
         if y < 0 {
-            return (0, 0);
+            return (self.sky_default, 0);
         }
         self.sample(x.clamp(-1, 16), y, z.clamp(-1, 16))
     }
@@ -304,6 +305,13 @@ mod tests {
         let l = Light::compute(&hood_of(&c), true);
         assert_eq!(l.get(5, 70, 5), (15, 0));
         assert_eq!(l.get(5, 30, 5), (0, 0));
+    }
+
+    #[test]
+    fn below_the_world_has_the_dimension_default_sky_light() {
+        let c = chunk(|_, y, _| if y < 60 { 1 << 4 } else { 0 });
+        assert_eq!(Light::compute(&hood_of(&c), true).get(5, -1, 5), (15, 0));
+        assert_eq!(Light::compute(&hood_of(&c), false).get(5, -1, 5), (0, 0));
     }
 
     #[test]

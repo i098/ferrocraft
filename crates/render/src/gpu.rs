@@ -222,6 +222,9 @@ pub struct Renderer {
     border: Option<crate::Border>,
     hand_glint_pipe: wgpu::RenderPipeline,
     hand_globals: wgpu::Buffer,
+    /// [`Globals`] of the clouds: the same values with the cloud far plane.
+    cloud_globals: wgpu::Buffer,
+    cloud_group: wgpu::BindGroup,
     hand_atlas_group: wgpu::BindGroup,
     /// `drawDebugAxes`: the F3 axes in place of the crosshair.
     axes: axes::Axes,
@@ -462,6 +465,13 @@ impl Renderer {
         });
         let world_group = bind_group(&device, &layout_bg, &globals, &sampler, &atlas_view);
         let env_group = bind_group(&device, &layout_bg, &globals, &sampler, &env_view);
+        let cloud_globals = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cloud globals"),
+            size: std::mem::size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let cloud_group = bind_group(&device, &layout_bg, &cloud_globals, &sampler, &env_view);
         let view_of = |img: &Image| {
             upload_texture(
                 &device,
@@ -571,6 +581,8 @@ impl Renderer {
             selection: None,
             lines: Vec::new(),
             hand_globals,
+            cloud_globals,
+            cloud_group,
             hand_atlas_group,
             axes,
             item_group,
@@ -1839,7 +1851,7 @@ impl Renderer {
 
     /// Draws the cloud layer; fancy clouds draw twice: depth only, then color.
     fn draw_clouds<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, m: &'a GpuMesh, fancy: bool) {
-        pass.set_bind_group(0, &self.env_group, &[]);
+        pass.set_bind_group(0, &self.cloud_group, &[]);
         let pipes = [&self.cloud_depth_pipe, &self.cloud_pipe];
         for pipe in &pipes[usize::from(!fancy)..] {
             pass.set_pipeline(pipe);
@@ -1953,7 +1965,7 @@ impl Renderer {
         let [w, h, ..] = world.screen;
         let globals = Globals {
             view_proj: mul(
-                projection(cam.hand_fov_deg, w / h),
+                projection(cam.hand_fov_deg, w / h, 1024.0),
                 mul(
                     hurt_matrix(cam.hurt_roll),
                     mul(bob_matrix(cam.bob), draw.model),
@@ -2085,6 +2097,14 @@ impl Renderer {
         globals.hurt = self.mod_look.hurt_tint();
         self.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+        // `renderCloudsCheck`: the clouds use their own far plane, `farPlaneDistance * 4`.
+        let cloud_far = (env.render_distance_chunks * 64) as f32;
+        let cloud_globals = Globals {
+            view_proj: view_proj_far(cam, w as f32 / h as f32, cloud_far),
+            ..globals
+        };
+        self.queue
+            .write_buffer(&self.cloud_globals, 0, bytemuck::bytes_of(&cloud_globals));
         self.axes.write(&self.queue, cam, (w, h));
 
         let layers = build_sky(&env, &sky, cam.eye());
@@ -3375,6 +3395,11 @@ fn look_vector(cam: &Camera) -> [f32; 3] {
 
 /// Column-major view-projection (OpenGL-style camera math, wgpu 0..1 depth).
 pub fn view_proj(cam: &Camera, aspect: f32) -> [[f32; 4]; 4] {
+    view_proj_far(cam, aspect, 1024.0)
+}
+
+/// [`view_proj`] with the far plane at `far`.
+fn view_proj_far(cam: &Camera, aspect: f32, far: f32) -> [[f32; 4]; 4] {
     let yaw = cam.yaw.to_radians();
     let fwd = look_vector(cam);
     let right = [-yaw.cos(), 0.0, -yaw.sin()];
@@ -3388,7 +3413,7 @@ pub fn view_proj(cam: &Camera, aspect: f32) -> [[f32; 4]; 4] {
         [-dot(right, eye), -dot(up, eye), dot(fwd, eye), 1.0],
     ];
     mul(
-        projection(cam.fov_deg, aspect),
+        projection(cam.fov_deg, aspect, far),
         mul(
             hurt_matrix(cam.hurt_roll),
             mul(bob_matrix(cam.bob), mul(nausea_matrix(cam.nausea), view)),
@@ -3465,8 +3490,8 @@ fn present_mode(vsync: bool) -> wgpu::PresentMode {
     }
 }
 
-fn projection(fov_deg: f32, aspect: f32) -> [[f32; 4]; 4] {
-    let (near, far) = (0.05f32, 1024.0f32);
+fn projection(fov_deg: f32, aspect: f32, far: f32) -> [[f32; 4]; 4] {
+    let near = 0.05f32;
     let f = 1.0 / (fov_deg.to_radians() / 2.0).tan();
     [
         [f / aspect, 0.0, 0.0, 0.0],

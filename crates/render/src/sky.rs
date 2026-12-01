@@ -526,14 +526,17 @@ pub struct SkyLayers {
     pub dark: SkyGeometry,
 }
 
-/// `renderSkyHemisphere`: the 13x13 grid of 64-block tiles over -384..448 at height `y`, as one
-/// quad (fog is per pixel, so the tiling changes nothing).
+/// `renderSkyHemisphere`: the 13x13 grid of 64-block tiles over -384..448 at height `y`.
+/// GL fogs per vertex and interpolates, so the tiling shapes the fog (#844).
 fn sky_plane(g: &mut SkyGeometry, y: f32, eye: [f64; 3], color: [f32; 4]) {
-    let (a, b) = (-384.0, 448.0);
-    g.solid_quad(
-        [[a, y, a], [a, y, b], [b, y, b], [b, y, a]].map(|p| add(p, eye)),
-        color,
-    );
+    for (i, j) in (-6..=6).flat_map(|i| (-6..=6).map(move |j| (i, j))) {
+        let (a, b) = (i as f32 * 64.0, j as f32 * 64.0);
+        let (a1, b1) = (a + 64.0, b + 64.0);
+        g.solid_quad(
+            [[a, y, b], [a, y, b1], [a1, y, b1], [a1, y, b]].map(|p| add(p, eye)),
+            color,
+        );
+    }
 }
 
 pub fn build_sky(env: &Environment, s: &SkyState, eye: [f64; 3]) -> SkyLayers {
@@ -995,8 +998,9 @@ mod tests {
         let env = Environment::default();
         let sky = env.sky_state(0.8, [0.0; 3]);
         // Over the horizon the dark layer holds the lower disc alone; under it the black plane,
-        // the four shaft walls and the two caps come first.
-        for (eye_y, n) in [(63.5, 4), (62.5, 32)] {
+        // the four shaft walls and the two caps come first. Both planes are 13x13 tiles.
+        let plane = 13 * 13 * 4;
+        for (eye_y, n) in [(63.5, plane), (62.5, 2 * plane + 24)] {
             let dark = build_sky(&env, &sky, [0.0, eye_y, 0.0]).dark;
             assert_eq!(dark.vertices.len(), n, "eye at {eye_y}");
             let y = f64::from(dark.vertices[dark.vertices.len() - 4].pos[1]);

@@ -2805,7 +2805,7 @@ fn build_pipelines(
     );
     // `renderSky` runs under `setupFog(-1)`: the sky plane and the dark discs are fogged.
     let sky_fog_pipe = pipe(
-        "vs_world",
+        "vs_fog",
         "fs_sky_fog",
         stride,
         &world_attrs,
@@ -2846,7 +2846,7 @@ fn build_pipelines(
         false,
     );
     let cloud_pipe = pipe(
-        "vs_world",
+        "vs_fog",
         "fs_cloud",
         stride,
         &world_attrs,
@@ -2856,7 +2856,7 @@ fn build_pipelines(
         false,
     );
     let cloud_depth_pipe = pipe(
-        "vs_world",
+        "vs_fog",
         "fs_cloud",
         stride,
         &world_attrs,

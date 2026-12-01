@@ -40,6 +40,20 @@ fn vs_world(v: WorldIn) -> WorldOut {
     return o;
 }
 
+// Fixed-function GL fog: the eye distance is a per-vertex fog coordinate that the rasterizer
+// interpolates, so a large quad (64-block sky tiles) fogs more in its middle than a per-pixel
+// distance would. The sky and the clouds keep it in `light.x`; they use no light map.
+@vertex
+fn vs_fog(v: WorldIn) -> WorldOut {
+    var o: WorldOut;
+    o.clip = g.view_proj * vec4<f32>(v.pos, 1.0);
+    o.uv = v.uv;
+    o.color = v.color;
+    o.light = vec2<f32>(length(v.pos - g.eye.xyz), 0.0);
+    o.world = v.pos;
+    return o;
+}
+
 // A line of `drawSelectionBoundingBox` (`glLineWidth(2.0)`) as a 2 px wide quad: `pos` is this
 // end, `uv` and `light.x` the far end, `light.y` the side (-1 or 1). `g.screen.xy` is the target size.
 @vertex
@@ -189,7 +203,7 @@ fn fs_aura(i: WorldOut) -> @location(0) vec4<f32> {
 // `renderSky` plane and dark discs: vertex color in the world fog, linear from 0 (`setupFog(-1)`), no light map.
 @fragment
 fn fs_sky_fog(i: WorldOut) -> @location(0) vec4<f32> {
-    let d = length(i.world - g.eye.xyz);
+    let d = i.light.x;
     var fog = clamp((g.fog.y - d) / g.fog.y, 0.0, 1.0);
     if (g.fog.x < 0.0) {
         fog = exp(-g.fog.y * d);
@@ -201,7 +215,7 @@ fn fs_sky_fog(i: WorldOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_cloud(i: WorldOut) -> @location(0) vec4<f32> {
     let t = textureSample(tex, samp, i.uv);
-    let d = length(i.world - g.eye.xyz);
+    let d = i.light.x;
     let fog = clamp((g.fog.y - d) / (g.fog.y - g.fog.x), 0.0, 1.0);
     return vec4<f32>(mix(g.fog_color.rgb, t.rgb * i.color.rgb, fog), t.a * i.color.a);
 }

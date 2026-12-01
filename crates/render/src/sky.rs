@@ -591,14 +591,17 @@ pub fn build_sky(env: &Environment, s: &SkyState, eye: [f64; 3]) -> SkyLayers {
             );
         }
     }
-    // The lower disc sits at the horizon height minus the eye height.
+    // The lower disc sits at the horizon height minus the eye height. Its winding faces down, so
+    // back-face culling hides it from a camera under it (`renderSkyHemisphere(-16, true)`).
     let lower = [
         s.sky[0] * 0.2 + 0.04,
         s.sky[1] * 0.2 + 0.04,
         s.sky[2] * 0.6 + 0.1,
         1.0,
     ];
-    sky_plane(&mut dark, -d0 as f32, eye, lower);
+    if d0 > -EYE_HEIGHT {
+        sky_plane(&mut dark, -d0 as f32, eye, lower);
+    }
 
     // Sunrise and sunset glow (`WorldProvider.calcSunriseSunsetColors`).
     if let Some(col) = sunrise_glow(s.angle) {
@@ -1000,9 +1003,12 @@ mod tests {
         // Over the horizon the dark layer holds the lower disc alone; under it the black plane,
         // the four shaft walls and the two caps come first. Both planes are 13x13 tiles.
         let plane = 13 * 13 * 4;
-        for (eye_y, n) in [(63.5, plane), (62.5, 2 * plane + 24)] {
+        for (eye_y, n) in [(63.5, plane), (62.5, 2 * plane + 24), (61.0, plane + 24)] {
             let dark = build_sky(&env, &sky, [0.0, eye_y, 0.0]).dark;
             assert_eq!(dark.vertices.len(), n, "eye at {eye_y}");
+            if n == plane + 24 {
+                continue; // the camera is under the lower disc, which culling hides
+            }
             let y = f64::from(dark.vertices[dark.vertices.len() - 4].pos[1]);
             assert!((y - (63.0 - 1.62)).abs() < 1e-3, "eye at {eye_y}: {y}");
         }

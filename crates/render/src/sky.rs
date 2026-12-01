@@ -200,7 +200,8 @@ pub fn celestial_angle(time: i64, partial: f32) -> f32 {
     f1 + (f - f1) / 3.0
 }
 
-fn hsb_to_rgb(h: f32, s: f32, b: f32) -> [f32; 3] {
+/// `java.awt.Color.HSBtoRGB` before the 0..255 rounding.
+pub fn hsb_to_rgb(h: f32, s: f32, b: f32) -> [f32; 3] {
     let h6 = (h - h.floor()) * 6.0;
     let f = h6 - h6.floor();
     let (p, q, t) = (b * (1.0 - s), b * (1.0 - s * f), b * (1.0 - s * (1.0 - f)));

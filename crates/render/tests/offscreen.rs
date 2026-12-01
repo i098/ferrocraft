@@ -2022,14 +2022,17 @@ fn superflat_camera_sees_the_open_sky() {
     r.set_environment(env);
     let cam = Camera {
         pos: [0.0, 5.0, 0.0],
-        pitch: -45.0,
+        pitch: -90.0,
         ..Camera::default()
     };
     let (w, h, rgba) = r.render_to_rgba(&cam, &[]);
     let p = &rgba[(((h / 2) * w + w / 2) * 4) as usize..][..3];
-    let want = [s.sky[0], s.sky[1], s.sky[2]].map(|c| c * 255.0);
+    // Straight up the sky plane is 16 blocks away, in the linear fog (`setupFog(-1)`).
+    let far = (env.render_distance_chunks * 16) as f32;
+    let f = (1.0 - 16.0 / far).clamp(0.0, 1.0);
+    let want = [0, 1, 2].map(|i| (s.fog[i] * (1.0 - f) + s.sky[i] * f) * 255.0);
     assert!(
-        (0..3).all(|i| (f32::from(p[i]) - want[i]).abs() <= 12.0),
+        (0..3).all(|i| (f32::from(p[i]) - want[i]).abs() <= 2.0),
         "{p:?} vs {want:?}"
     );
 }

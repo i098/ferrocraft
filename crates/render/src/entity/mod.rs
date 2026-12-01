@@ -1947,7 +1947,8 @@ fn shows_name(d: &EntityDraw) -> bool {
     }
     match d.class {
         Class::Object(78) => d.always_name,
-        Class::Mob(_) => !d.invisible && !d.ridden && (d.always_name || d.pointed),
+        // `EntityLivingBase.getAlwaysRenderNameTagForRender` is false: mobs ignore the byte.
+        Class::Mob(_) => !d.invisible && !d.ridden && d.pointed,
         Class::Player { .. } => !d.invisible && !d.ridden,
         _ => d.always_name,
     }
@@ -2572,7 +2573,7 @@ pub(crate) mod tests {
         assert_eq!(tags(mob.clone()), 1);
         mob.pointed = false;
         mob.always_name = true;
-        assert_eq!(tags(mob), 1);
+        assert_eq!(tags(mob), 0, "mob ignores the always-show byte");
         let mut player = steve();
         assert_eq!(tags(player.clone()), 1);
         player.invisible = true;

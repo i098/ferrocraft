@@ -114,6 +114,25 @@ pub(super) fn parse_element(e: &Value) -> Option<Element> {
     })
 }
 
+/// `ModelBakery.MODEL_MISSING`: the full cube, the missing texture on each face, culled on its own side.
+pub(super) fn missing_element() -> Element {
+    Element {
+        from: [0.0; 3],
+        to: [16.0; 3],
+        rot: None,
+        shade: true,
+        faces: std::array::from_fn(|i| {
+            Some(Face {
+                uv: [0.0, 0.0, 16.0, 16.0],
+                turns: 0,
+                tex: "blocks/missingno".to_owned(),
+                cull: Some(i),
+                tint: false,
+            })
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::parse_element;

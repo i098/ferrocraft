@@ -5,7 +5,7 @@
 use crate::assets::AssetSource;
 use crate::mesh::face_uv;
 use crate::shapes::quarter;
-use element::{parse_element, Element, Face};
+use element::{missing_element, parse_element, Element, Face};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -225,12 +225,16 @@ impl Loader<'_> {
         if !valid_resource_path(name) {
             return None;
         }
+        Some(self.texture_name(name))
+    }
+
+    fn texture_name(&mut self, name: &str) -> Arc<str> {
         if let Some(known) = self.names.iter().find(|n| &***n == name) {
-            return Some(known.clone());
+            return known.clone();
         }
         let new: Arc<str> = name.into();
         self.names.push(new.clone());
-        Some(new)
+        new
     }
 
     fn bake(&mut self, spec: &Value) -> Option<Vec<Quad>> {
@@ -259,17 +263,34 @@ impl Loader<'_> {
         Some(quads)
     }
 
-    fn bake_variant(&mut self, spec: &Value, try_later_entries: bool) -> Option<Vec<Quad>> {
+    /// `ModelBakery.bakeBlockModels`: a variant with no model that bakes gets the missing model.
+    fn bake_variant(&mut self, spec: &Value, try_later_entries: bool) -> Vec<Quad> {
         let entries = spec
             .as_array()
             .map_or(std::slice::from_ref(spec), Vec::as_slice);
         let limit = if try_later_entries { entries.len() } else { 1 };
-        entries.iter().take(limit).find_map(|entry| {
+        let baked = entries.iter().take(limit).find_map(|entry| {
             let start = self.names.len();
             self.bake(entry).or_else(|| {
                 self.names.truncate(start);
                 None
             })
+        });
+        baked.unwrap_or_else(|| {
+            let el = missing_element();
+            let tex = self.texture_name("missingno");
+            (0..6)
+                .filter_map(|f| {
+                    Some(bake_quad(
+                        &el,
+                        f,
+                        el.faces[f].as_ref()?,
+                        tex.clone(),
+                        (0, 0),
+                        false,
+                    ))
+                })
+                .collect()
         })
     }
 }
@@ -427,9 +448,9 @@ impl Models {
         {
             let baked: HashMap<_, _> = blockstate_variants(loader.source, name)
                 .into_iter()
-                .filter_map(|(key, spec)| {
-                    let quads = loader.bake_variant(&spec, *name == "glass_pane")?;
-                    Some((key, quads))
+                .map(|(key, spec)| {
+                    let quads = loader.bake_variant(&spec, *name == "glass_pane");
+                    (key, quads)
                 })
                 .collect();
             if !baked.is_empty() {

@@ -443,7 +443,7 @@ fn glass_pane_pack_overrides_only_its_variant_and_connects_to_both_leaves() {
     assert!(!models.textures().iter().any(|t| &**t == "rejected"));
     assert!(models.quads(69 << 4 | 1, NB).is_none());
     assert!(models.quads(69 << 4 | 2, NB).is_some());
-    assert!(models.quads(69 << 4 | 3, NB).is_none());
+    assert_eq!(&*models.quads(69 << 4 | 3, NB).unwrap()[0].tex, "missingno");
     let pane = 102 << 4;
     assert_eq!(
         &*models.quads(pane, NB).unwrap()[0].tex,
@@ -462,7 +462,10 @@ fn glass_pane_pack_overrides_only_its_variant_and_connects_to_both_leaves() {
         &[(0, -1), (0, 1)],
     ] {
         let blocks: Vec<_> = neighbours.iter().map(|&p| (p, pane)).collect();
-        assert!(models.quads(pane, &world(&blocks)).is_none());
+        assert_eq!(
+            &*models.quads(pane, &world(&blocks)).unwrap()[0].tex,
+            "missingno"
+        );
     }
 }
 

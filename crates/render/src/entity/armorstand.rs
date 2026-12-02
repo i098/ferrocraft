@@ -10,8 +10,8 @@
 //! 5 right leg, 6 left leg; the stand body adds 7 and 8 the two body sticks, 9 the shoulder stick
 //! and 10 the base plate.
 //!
-//! shortcut: a skull worn as a helmet is not drawn, and the stand yaw is the entity yaw rather than
-//! `renderYawOffset`, which the server sets to the same value.
+//! shortcut: the stand yaw is the entity yaw rather than `renderYawOffset`, which the server sets
+//! to the same value.
 
 use super::{emit_armor, emit_part, Model, Part, Skin, Skins, Xf, V3};
 use crate::mesh::MeshData;

@@ -45,6 +45,20 @@ pub enum TileEvent {
     },
 }
 
+impl TileEvent {
+    /// The block position the packet names.
+    pub fn pos(&self) -> [i32; 3] {
+        match self {
+            Self::Action { pos, .. }
+            | Self::Sign { pos, .. }
+            | Self::Skull { pos, .. }
+            | Self::Banner { pos, .. }
+            | Self::FlowerPot { pos, .. }
+            | Self::Spawner { pos, .. } => *pos,
+        }
+    }
+}
+
 /// The event of a block entity packet; `None` for every other packet.
 pub(crate) fn event(packet: &cb::Packet) -> Option<NetEvent> {
     let tile = match packet {

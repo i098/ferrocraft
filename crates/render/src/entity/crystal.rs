@@ -4,7 +4,7 @@
 //! turned further than the one before, spinning and bobbing on the crystal's tick counter. The
 //! healing beam to a dragon belongs to the dragon renderer and is not drawn here.
 
-use super::{add_box, skin_dims, EntityDraw, Skin, Skins, V3};
+use super::{add_box_lit, skin_dims, EntityDraw, Skin, Skins, V3};
 use crate::hand::rotate as turn;
 use crate::hand::{chain, point, scale, translate, Mat};
 use crate::mesh::MeshData;
@@ -85,12 +85,15 @@ pub fn build(out: &mut MeshData, d: &EntityDraw, skins: &Skins) {
     let v_off = skins.v_offset(skin);
     let [tw, th] = skin_dims();
     let (base, glass) = layers(d);
-    for (m, c) in std::iter::once((base, &BASE)).chain(glass) {
+    // `EnderCrystalRenderer` scales by 2, then 0.875 twice, without `GL_RESCALE_NORMAL`: GL keeps
+    // normals of length 1 / scale, which dims each layer's diffuse light.
+    let normal_lens = [0.5, 0.5, 0.5 / 0.875, 0.5 / (0.875 * 0.875)];
+    for ((m, c), len) in std::iter::once((base, &BASE)).chain(glass).zip(normal_lens) {
         let tf = |p: V3| -> V3 {
             let q = point(&m, p.map(|v| v / 16.0));
             [0, 1, 2].map(|i| (d.pos[i] + f64::from(q[i])) as f32)
         };
-        add_box(
+        add_box_lit(
             out,
             &tf,
             c.min,
@@ -101,6 +104,7 @@ pub fn build(out: &mut MeshData, d: &EntityDraw, skins: &Skins) {
             v_off,
             color,
             [tw / 2.0, th / 2.0],
+            len,
         );
     }
 }
@@ -144,5 +148,21 @@ mod tests {
     #[test]
     fn the_crystal_spins_and_bobs() {
         assert_ne!(bounds(0).1, bounds(5).1);
+    }
+
+    /// GL dims the base by its normal length 1/2: the up face gets 0.4 + 0.97 * 0.5 of the tint,
+    /// not the 1.37 (clamped to 1) of a unit normal.
+    #[test]
+    fn the_scaled_crystal_has_short_normals() {
+        let mut d = steve();
+        d.class = Class::Object(51);
+        let mut out = MeshData::default();
+        build(&mut out, &d, &Skins::flat());
+        let top = out.vertices[..24]
+            .iter()
+            .map(|v| v.color[0])
+            .fold(0.0, f32::max);
+        let up = 0.4 + 0.6 * 2.0 / (0.2_f32 * 0.2 + 1.0 + 0.49).sqrt();
+        assert!((top - 0.8 * (0.4 + (up - 0.4) * 0.5)).abs() < 1e-3, "{top}");
     }
 }

@@ -148,7 +148,7 @@ pub fn fps_line(i: &FpsInfo) -> String {
 }
 
 /// `RenderGlobal.getDebugInfoRenders`: `C: %d/%d %sD: %d, pC: %03d, pU: %1d, aB: %1d` with `(s) ` for
-/// `renderChunksMany`. Ferrocraft meshes on workers, so `pC` and `pU` read 0 and `aB` is the worker count.
+/// `renderChunksMany`. Ferrocraft meshes on workers, so `pC` and `pU` read 0; `aB` is the free region builders.
 pub fn renders_line(rendered: usize, total: usize, distance: i32, builders: usize) -> String {
     format!("C: {rendered}/{total} (s) D: {distance}, pC: 000, pU: 0, aB: {builders}")
 }

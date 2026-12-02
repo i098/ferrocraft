@@ -12,7 +12,8 @@ use std::collections::HashSet;
 /// Visible section coordinates plus the frustum they were culled against.
 type ViewSections = (HashSet<(i32, i32, i32)>, Frustum);
 
-/// Mesh workers of the renderer, vanilla's free chunk builders (`aB`).
+/// `ChunkRenderDispatcher`: five region builders, of which each of the two worker threads holds one while it builds.
+const RENDER_BUILDERS: usize = 5;
 const MESH_WORKERS: usize = 2;
 
 /// Both F3 columns.
@@ -118,20 +119,18 @@ impl App {
         Some((sections, frustum))
     }
 
-    /// `getDebugInfoRenders`: the visible sections that hold blocks over all sections of the view.
+    /// `getDebugInfoRenders`: the visible sections that drew a block over all sections of the view, and `aB` the
+    /// builders no worker holds.
     fn debug_renders(&self, visible: &HashSet<(i32, i32, i32)>) -> String {
         let d = self.ui.settings.render_distance;
+        let r = self.renderer.as_ref();
         let rendered = visible
             .iter()
-            .filter(|&&(cx, sy, cz)| {
-                self.game
-                    .store
-                    .get(cx, cz)
-                    .is_some_and(|c| c.section(sy as usize).is_some())
-            })
+            .filter(|&&(cx, sy, cz)| r.is_some_and(|r| r.section_drawn(cx, sy, cz)))
             .count();
         let side = (2 * d + 1) as usize;
-        renders_line(rendered, side * side * 16, d, MESH_WORKERS)
+        let busy = r.map_or(0, |r| r.mesh_jobs().min(MESH_WORKERS));
+        renders_line(rendered, side * side * 16, d, RENDER_BUILDERS - busy)
     }
 
     /// `Biome`, `Light` and `Local Difficulty` when the feet block is in Y 0..256 and its chunk is loaded.
@@ -211,7 +210,7 @@ fn process_memory() -> (u64, u64, u64) {
     (LAUNCHER_MAX_MEMORY.max(total), total, used)
 }
 
-/// `RenderManager.shouldRender` for one entity: in range, in a visible section and inside the frustum.
+/// `Render.shouldRender` for one entity: in range, in a visible section and its bounding box inside the frustum.
 pub(super) fn entity_in_view(
     d: &EntityDraw,
     eye: [f64; 3],
@@ -221,16 +220,8 @@ pub(super) fn entity_in_view(
     let (w, h) = (f64::from(d.size.0), f64::from(d.size.1));
     let reach = (2.0 * w + h) / 3.0 * 64.0;
     let dist: f64 = (0..3).map(|a| (d.pos[a] - eye[a]).powi(2)).sum();
-    let min = [
-        d.pos[0] - w / 2.0 - 0.5,
-        d.pos[1] - 0.5,
-        d.pos[2] - w / 2.0 - 0.5,
-    ];
-    let max = [
-        d.pos[0] + w / 2.0 + 0.5,
-        d.pos[1] + h + 0.5,
-        d.pos[2] + w / 2.0 + 0.5,
-    ];
+    let min = [d.pos[0] - w / 2.0, d.pos[1], d.pos[2] - w / 2.0];
+    let max = [d.pos[0] + w / 2.0, d.pos[1] + h, d.pos[2] + w / 2.0];
     let section = (
         (d.pos[0].floor() as i32) >> 4,
         ((d.pos[1].floor() as i32) >> 4).clamp(0, 15),

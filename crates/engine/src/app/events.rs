@@ -863,6 +863,17 @@ impl App {
         self.world_effect(t.event, pos, 0);
     }
 
+    /// `RenderGlobal.playRecord`: the hued "Now playing" line for a record item.
+    fn show_record(&mut self, item: i32) {
+        let Some(name) = input_audio::sound::record_name(item) else {
+            return;
+        };
+        let texts = &self.ui.texts;
+        let desc = texts.fmt(&format!("item.record.{name}.desc"), &[]);
+        let line = texts.fmt("record.nowPlaying", &[&desc]);
+        self.hud.set_record_playing(line, true);
+    }
+
     /// `S28 Effect`: record, door and block-break sounds, and the shards of a broken block.
     pub(super) fn world_effect(&mut self, id: i32, pos: [i32; 3], data: i32) {
         let at = pos.map(|v| f64::from(v) + 0.5);
@@ -872,6 +883,9 @@ impl App {
             } else {
                 s.play_effect(id, data, at);
             }
+        }
+        if id == 1005 {
+            self.show_record(data);
         }
         match id {
             2001 => {

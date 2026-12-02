@@ -40,6 +40,14 @@ const RECORDS: [&str; 12] = [
     "13", "cat", "blocks", "chirp", "far", "mall", "mellohi", "stal", "strad", "ward", "11", "wait",
 ];
 
+/// `ItemRecord.recordName` of a record item id, or `None` for any other item.
+pub fn record_name(item: i32) -> Option<&'static str> {
+    usize::try_from(item - 2256)
+        .ok()
+        .and_then(|i| RECORDS.get(i))
+        .copied()
+}
+
 /// Vanilla caps concurrent non-stream sounds at 28.
 const MAX_SOUNDS: usize = 28;
 
@@ -250,7 +258,7 @@ impl Sound {
         if let Some((p, _)) = self.records.remove(&pos) {
             p.stop();
         }
-        let Some(name) = RECORDS.get((item - 2256) as usize) else {
+        let Some(name) = record_name(item) else {
             return;
         };
         let roll = self.rand();

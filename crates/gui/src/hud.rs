@@ -35,6 +35,8 @@ pub struct Hud {
     pub portal: Portal,
     record: String,
     record_up_for: i32,
+    /// `recordIsPlaying`: the text cycles through the hues.
+    record_is_playing: bool,
     /// `1 - prevVignetteBrightness`, so the derived default starts the vignette at 1.
     vignette_lag: f32,
     /// `highlightingItemStack` and `remainingHighlightTicks`.
@@ -122,8 +124,14 @@ impl Hud {
 
     /// `setRecordPlaying(message, false)`: the action bar text for 3 seconds.
     pub fn set_action_bar(&mut self, text: String) {
+        self.set_record_playing(text, false);
+    }
+
+    /// `setRecordPlaying(message, isPlaying)`; `isPlaying` makes the text cycle through hues.
+    pub fn set_record_playing(&mut self, text: String, is_playing: bool) {
         self.record = text;
         self.record_up_for = 60;
+        self.record_is_playing = is_playing;
     }
 
     /// The action bar text and the ticks it stays; `None` once it is gone.
@@ -261,12 +269,13 @@ impl Hud {
             gui.push();
             gui.translate((w / 2) as f32, (h - 68) as f32);
             let x = -gui.width(&self.record) / 2;
-            gui.text_plain(
-                &self.record,
-                x as f32,
-                -4.0,
-                0xFFFFFF | (alpha as u32) << 24,
-            );
+            let rgb = if self.record_is_playing {
+                let c = render::hsb_to_rgb(t / 50.0, 0.7, 0.6).map(|v| (v * 255.0 + 0.5) as u32);
+                c[0] << 16 | c[1] << 8 | c[2]
+            } else {
+                0xFFFFFF
+            };
+            gui.text_plain(&self.record, x as f32, -4.0, rgb | (alpha as u32) << 24);
             gui.pop();
         }
     }

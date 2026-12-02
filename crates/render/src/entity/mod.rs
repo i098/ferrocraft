@@ -1787,11 +1787,32 @@ pub(crate) fn add_box(
     min: V3,
     size: V3,
     layout: V3,
+    uv0: (f32, f32),
+    mirror: bool,
+    v_off: f32,
+    color: [f32; 3],
+    tex: [f32; 2],
+) {
+    add_box_lit(
+        out, tf, min, size, layout, uv0, mirror, v_off, color, tex, 1.0,
+    );
+}
+
+/// [`add_box`] with GL normals of length `normal_len`: a renderer that scales the model view
+/// without `GL_RESCALE_NORMAL` shrinks the normals, and GL then dims the diffuse light by that length.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn add_box_lit(
+    out: &mut MeshData,
+    tf: &dyn Fn(V3) -> V3,
+    min: V3,
+    size: V3,
+    layout: V3,
     (u0, v0): (f32, f32),
     mirror: bool,
     v_off: f32,
     color: [f32; 3],
     tex: [f32; 2],
+    normal_len: f32,
 ) {
     let [x1, y1, z1] = min;
     let [x2, y2, z2] = [min[0] + size[0], min[1] + size[1], min[2] + size[2]];
@@ -1886,7 +1907,7 @@ pub(crate) fn add_box(
                 tf(corners[0]),
                 tf(std::array::from_fn(|i| corners[0][i] + normal[i])),
             );
-            mooshroom::gl_light_raw(sub(b, a))
+            0.4 + (mooshroom::gl_light_raw(sub(b, a)) - 0.4) * normal_len
         };
         let mut order = [0usize, 1, 2, 3];
         let e1 = sub(corners[1], corners[0]);

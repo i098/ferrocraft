@@ -66,6 +66,8 @@ pub struct Meshes {
     pub light: Option<Light>,
     /// `SetVisibility` of each section, bottom first (see `cull::section_visibility`).
     pub vis: [u64; 16],
+    /// Bit `sy` is set when section `sy` drew a block (vanilla `!CompiledChunk.isEmpty()`).
+    pub drawn: u16,
 }
 
 /// The chunk to mesh plus its eight neighbours (when loaded), row by row over `dz` then `dx` in `-1..=1`, skipping the chunk itself.
@@ -287,7 +289,9 @@ pub(crate) fn mesh(
         light: Light::compute(hood, has_skylight),
         out: Meshes::default(),
     };
+    let quads = |m: &Mesher| m.out.opaque.indices.len() + m.out.water.indices.len();
     for y in 0..HEIGHT as i32 {
+        let before = quads(&m);
         for z in 0..16 {
             for x in 0..16 {
                 let state = hood.block(x, y, z);
@@ -296,6 +300,7 @@ pub(crate) fn mesh(
                 }
             }
         }
+        m.out.drawn |= u16::from(quads(&m) > before) << (y >> 4);
     }
     let vis = std::array::from_fn(|sy| {
         crate::cull::section_visibility(|x, y, z| {
@@ -1032,6 +1037,19 @@ mod tests {
             smooth,
             true,
         )
+    }
+
+    #[test]
+    fn buried_section_draws_nothing_like_an_empty_compiled_chunk() {
+        let stone = flat(|_, y, _| if y < 48 { 1 << 4 } else { 0 });
+        let m = mesh(&stone, [Some(&stone); 8]);
+        assert_eq!(m.drawn >> 1 & 1, 0, "section 1 is buried: {:016b}", m.drawn);
+        assert_eq!(
+            m.drawn >> 2,
+            1,
+            "only the top stone section draws above 1: {:016b}",
+            m.drawn
+        );
     }
 
     #[test]

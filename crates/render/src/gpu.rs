@@ -74,6 +74,7 @@ struct ChunkMesh {
     order: Option<crate::sort::QuadOrder>,
     light: Option<crate::light::Light>,
     vis: [u64; 16],
+    drawn: u16,
 }
 
 /// What a held compass or clock needs to pick another strip frame.
@@ -1068,6 +1069,7 @@ impl Renderer {
             order,
             light: m.light,
             vis: m.vis,
+            drawn: m.drawn,
         };
         self.meshes.insert(done.key, mesh);
         self.chunk_updates += 1;
@@ -1400,6 +1402,19 @@ impl Renderer {
     /// The `SetVisibility` of the section `(cx, sy, cz)`, `None` while its chunk has no mesh (vanilla's `CompiledChunk.DUMMY`).
     pub fn section_visibility(&self, cx: i32, sy: i32, cz: i32) -> Option<u64> {
         self.meshes.get(&(cx, cz)).map(|m| m.vis[sy as usize])
+    }
+
+    /// Whether the section `(cx, sy, cz)` has a mesh that drew a block: vanilla's `CompiledChunk` that is not
+    /// `DUMMY` and not `isEmpty()`, which `getDebugInfoRenders` counts.
+    pub fn section_drawn(&self, cx: i32, sy: i32, cz: i32) -> bool {
+        self.meshes
+            .get(&(cx, cz))
+            .is_some_and(|m| m.drawn >> sy & 1 == 1)
+    }
+
+    /// Outstanding mesh jobs: queued, running or waiting for upload.
+    pub fn mesh_jobs(&self) -> usize {
+        self.pending.len()
     }
 
     /// `Entity.getBrightnessForRender`: `[sky, block]` light (`0..=1`) in the block at `p`, 0 when its chunk is not loaded.

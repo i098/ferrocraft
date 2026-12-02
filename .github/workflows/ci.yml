@@ -63,3 +63,12 @@ jobs:
           chmod +x "$RUNNER_TEMP/sentrux"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - run: sentrux gate .
+
+  windows:
+    timeout-minutes: 40
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - run: cargo check --target x86_64-pc-windows-msvc -p ferrocraft-engine -p ferrocraft-launcher

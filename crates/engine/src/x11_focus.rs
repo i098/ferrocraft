@@ -2,6 +2,7 @@
 //! LWJGL2 reads core key events and needs no focus event. This sets the X input
 //! focus by hand when no focus event arrives shortly after the window maps.
 use std::time::{Duration, Instant};
+#[cfg(not(windows))]
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
@@ -64,8 +65,12 @@ impl FocusFallback {
     }
 }
 
+#[cfg(windows)]
+fn set_input_focus(_window: &Window, _force: bool) {}
+
 /// X11 only: no-op under Wayland, macOS and Windows. Without `force` it also skips a session
 /// that has a window manager, because the WM then sends the focus events itself.
+#[cfg(not(windows))]
 fn set_input_focus(window: &Window, force: bool) {
     let Ok(handle) = window.window_handle() else {
         return;
@@ -97,6 +102,7 @@ fn set_input_focus(window: &Window, force: bool) {
 }
 
 /// EWMH: a running WM sets `_NET_SUPPORTING_WM_CHECK` on the root window.
+#[cfg(not(windows))]
 unsafe fn has_window_manager(xlib: &x11_dl::xlib::Xlib, dpy: *mut x11_dl::xlib::Display) -> bool {
     unsafe {
         let root = (xlib.XDefaultRootWindow)(dpy);

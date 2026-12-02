@@ -94,7 +94,12 @@ fn random_orient(id: u16, world: [i32; 3]) -> Orient {
         ..Orient::default()
     };
     match id {
-        2 | 3 | 12 | 46 | 111 => turned(pick(world, 4)),
+        2 | 3 | 12 | 46 => turned(pick(world, 4)),
+        // `waterlily.json` maps the top with uv [16, 0, 0, 16]: the texture is mirrored in u.
+        111 => Orient {
+            mirror: true,
+            ..turned(pick(world, 4))
+        },
         1 | 7 => {
             let k = pick(world, 4);
             Orient {

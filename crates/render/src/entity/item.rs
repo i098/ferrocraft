@@ -293,13 +293,10 @@ impl Layer {
             }
         } else if gl_lit {
             // RenderItem uses the unshaded color and the light of each baked face.
-            for ((src, dst), flat) in self
-                .mesh
-                .vertices
-                .chunks_exact(4)
-                .zip(vertices.chunks_exact_mut(4))
-                .zip(self.flat.chunks_exact(4))
-            {
+            let (src, _) = self.mesh.vertices.as_chunks::<4>();
+            let (dst, _) = vertices.as_chunks_mut::<4>();
+            let (flat, _) = self.flat.as_chunks::<4>();
+            for ((src, dst), flat) in src.iter().zip(dst).zip(flat) {
                 let n = face(src[0].pos, src[1].pos, src[2].pos);
                 let s = super::mooshroom::gl_light(normal_to_world(n));
                 for (v, &[r, g, b, a]) in dst.iter_mut().zip(flat) {

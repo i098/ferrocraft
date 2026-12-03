@@ -6,6 +6,12 @@ use crate::blockent::{
 };
 
 impl Renderer {
+    /// `World.setBlockState` replaces the block entity at once, before the chunk is remeshed:
+    /// data of a later `S35` must reach the new block entity, not be dropped with the old one.
+    pub fn set_block_entity_state(&mut self, pos: [i32; 3], state: u16) {
+        self.block_entities.set_state(pos, state);
+    }
+
     /// `S24 BlockAction` (`event` 1 and `value` = viewers) opens or closes the lid of a chest.
     pub fn block_action(&mut self, pos: [i32; 3], block: u16, event: u8, value: u8) {
         self.block_entities.block_action(pos, block, event, value);

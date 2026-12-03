@@ -790,6 +790,8 @@ impl App {
             Effect::Tile(t) => {
                 self.spawn_note_particle(&t);
                 if let Some(r) = &mut self.renderer {
+                    let [x, y, z] = t.pos();
+                    r.set_block_entity_state([x, y, z], self.game.store.get_block(x, y, z));
                     mirror_tile(r, t, self.game.difficulty, self.game.world_time);
                 }
             }

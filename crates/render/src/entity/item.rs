@@ -250,6 +250,63 @@ pub(super) fn shade(n: V3) -> f32 {
     }
 }
 
+/// `FaceBakery.getFacingFromVertexData`: the first of down, up, north, south, west, east with the
+/// largest dot product against the normal of the triangle `a b c`.
+fn face(a: V3, b: V3, c: V3) -> V3 {
+    let (u, v) = (
+        [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
+        [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
+    );
+    let n = [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ];
+    let facings: [V3; 6] = [
+        [0.0, -1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, -1.0],
+        [0.0, 0.0, 1.0],
+        [-1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+    ];
+    let dot = |f: &V3| f[0] * n[0] + f[1] * n[1] + f[2] * n[2];
+    facings.into_iter().fold(
+        facings[0],
+        |best, f| if dot(&f) > dot(&best) { f } else { best },
+    )
+}
+
+impl Layer {
+    fn shade_block(
+        &self,
+        vertices: &mut [Vertex],
+        normal_to_world: &dyn Fn(V3) -> V3,
+        gl_lit: bool,
+    ) {
+        if self.normals.is_some() {
+            return;
+        }
+        if super::UNSHADED.get() {
+            for (v, &c) in vertices.iter_mut().zip(&self.flat) {
+                v.color = c;
+            }
+        } else if gl_lit {
+            // RenderItem uses the unshaded color and the light of each baked face.
+            let (src, _) = self.mesh.vertices.as_chunks::<4>();
+            let (dst, _) = vertices.as_chunks_mut::<4>();
+            let (flat, _) = self.flat.as_chunks::<4>();
+            for ((src, dst), flat) in src.iter().zip(dst).zip(flat) {
+                let n = face(src[0].pos, src[1].pos, src[2].pos);
+                let s = super::mooshroom::gl_light(normal_to_world(n));
+                for (v, &[r, g, b, a]) in dst.iter_mut().zip(flat) {
+                    v.color = [r * s, g * s, b * s, a];
+                }
+            }
+        }
+    }
+}
+
 impl Items {
     fn mesh(&mut self, tex: &ItemTex, layer: usize) -> &mut MeshData {
         match tex {
@@ -309,13 +366,11 @@ impl Items {
     ) {
         for (i, layer) in model.layers.iter().enumerate() {
             let mut vertices = layer.mesh.vertices.clone();
-            for (j, v) in vertices.iter_mut().enumerate() {
+            for v in &mut vertices {
                 v.pos = to_world(v.pos);
                 v.light = level;
-                if super::UNSHADED.get() && layer.normals.is_none() {
-                    v.color = layer.flat[j];
-                }
             }
+            layer.shade_block(&mut vertices, normal_to_world, self.gl_lit);
             if let Some(normals) = &layer.normals {
                 let rgb = world::inventory::items::tint(model.id, model.damage, self.dye, i);
                 let tint = [16, 8, 0].map(|s| ((rgb >> s) & 0xFF) as f32 / 255.0);
@@ -552,10 +607,19 @@ fn held(out: &mut Items, d: &EntityDraw, m: &ItemModel, level: [f32; 2]) {
     let mat = chain(&[mat, scale(2.0), m.third, scale(0.5)]);
     // Model space is the biped's pixel frame; `Xf` maps it to the world.
     let to_world = |p: V3| xf.world(point(&mat, p).map(|c| c * 16.0));
-    // Model y points down: the world y of a direction is its negation.
+    let local = Xf {
+        pos: [0.0; 3],
+        ..xf
+    };
+    let origin = local.world([0.0; 3]);
     let normal = |n: V3| {
         let [x, y, z] = dir(&mat, n);
-        [-x, -y, z]
+        if !m.gui3d {
+            return [-x, -y, z];
+        }
+        // Turn the block normal with the body, without rounding at the world position.
+        let t = local.world([x * 16.0, y * 16.0, z * 16.0]);
+        [t[0] - origin[0], t[1] - origin[1], t[2] - origin[2]]
     };
     let glint = d.held_glint.then_some(d.age * 50.0);
     // The layer draws inside `renderEntities`, under `enableStandardItemLighting`.
@@ -693,6 +757,39 @@ mod tests {
             );
             if id != 2 {
                 assert!(colors.iter().all(|&c| c == tint), "block {id}");
+            }
+        }
+    }
+
+    /// Oracle: `LayerHeldItem` draws a held block under `enableStandardItemLighting`, so each face
+    /// takes the GL light of its outward world normal, whatever the holder's yaw (#983).
+    #[test]
+    fn held_block_faces_take_the_gl_light_of_their_world_normal() {
+        let model = resolve(&mut |_| None, &textured(), 1, 0, &DialTurns::default()).unwrap();
+        for yaw in [0.0, 90.0, 180.0, 225.0] {
+            let mut d = super::super::tests::steve();
+            d.held = 1;
+            d.yaw = yaw;
+            let mut out = Items::default();
+            held(&mut out, &d, &model, [1.0, 1.0]);
+            let v = &out.atlas.vertices;
+            assert_eq!(v.len(), 24, "six faces");
+            let mean = |pts: &[Vertex]| -> V3 {
+                std::array::from_fn(|i| {
+                    pts.iter().map(|v| v.pos[i]).sum::<f32>() / pts.len() as f32
+                })
+            };
+            let centre = mean(v);
+            for q in v.chunks(4) {
+                let n: V3 = std::array::from_fn(|i| mean(q)[i] - centre[i]);
+                let want = super::super::mooshroom::gl_light(n);
+                for c in q {
+                    assert!(
+                        (c.color[0] - want).abs() < 1e-3,
+                        "yaw {yaw}: {} != {want}",
+                        c.color[0]
+                    );
+                }
             }
         }
     }

@@ -49,6 +49,8 @@ Create the installation, then select it in the **Play** tab.
 
 Put compatible Forge 1.8.9 `.jar` or `.zip` files in `mods/` or `mods/1.8.9/` under the installation's **Game Directory**.
 Use the folder that the installer printed if the **Game Directory** is blank.
+For a OneClient install, the game directory is the `Ferrocraft 1.8.9` profile folder in the OneClient data directory.
+Close the game, put the mod files in its `mods/` folder, then launch the profile again.
 Click **Play** to start the selected installation.
 The mod host downloads Java 8 and Forge if they are not in its cache.
 On Apple silicon, the Forge host needs Rosetta to run Java 8.

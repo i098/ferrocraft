@@ -1048,9 +1048,10 @@ pub struct WornHead {
     pub pos: [f64; 3],
     /// `renderYawOffset` in degrees.
     pub body_yaw: f32,
-    /// Head yaw relative to the body, and head pitch, in degrees.
-    pub head_yaw: f32,
-    pub pitch: f32,
+    /// Head rotation x, y, z in degrees, y relative to the body.
+    pub rot: [f32; 3],
+    /// Head pivot y in model pixels.
+    pub pivot_y: f32,
     pub sneaking: bool,
     /// `isChild`: the head is scaled by 0.7 and lowered a block.
     pub child: bool,
@@ -1080,8 +1081,8 @@ pub fn build_worn_heads(
             m = m.scale([0.7; 3]).translate([0.0, 1.0, 0.0]);
         }
         m = m
-            .translate([0.0, if h.sneaking { 1.0 / 16.0 } else { 0.0 }, 0.0])
-            .rotate_zyx([h.pitch.to_radians(), h.head_yaw.to_radians(), 0.0]);
+            .translate([0.0, h.pivot_y / 16.0, 0.0])
+            .rotate_zyx(h.rot.map(f32::to_radians));
         if h.sneaking {
             m = m.translate([0.0, 0.2, 0.0]);
         }

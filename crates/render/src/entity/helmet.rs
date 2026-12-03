@@ -31,26 +31,36 @@ pub(super) fn block(d: &EntityDraw) -> Option<(i16, i16)> {
     })
 }
 
-/// The skulls worn this frame. Armor stands keep their own pose and are not drawn here.
+/// The skulls worn this frame. An armor stand turns the skull with its head pose.
 pub fn worn_heads(draws: &[EntityDraw]) -> Vec<WornHead> {
     draws
         .iter()
-        .filter(|d| d.armor[3] == SKULL && has_layer(d) && d.class != Class::Object(78))
-        .map(|d| WornHead {
-            pos: d.pos,
-            body_yaw: d.yaw,
-            head_yaw: (d.head_yaw - d.yaw + 180.0).rem_euclid(360.0) - 180.0,
-            pitch: d.pitch,
-            sneaking: d.sneaking,
-            child: d.child,
-            // `RenderPlayer.preRenderCallback` scales the whole entity.
-            scale: if matches!(d.class, Class::Player { .. }) {
-                0.937_5
+        .filter(|d| d.armor[3] == SKULL && has_layer(d))
+        .map(|d| {
+            let stand = d.class == Class::Object(78);
+            let rot = if stand {
+                d.look.stand.pose[0]
             } else {
-                1.0
-            },
-            kind: d.look.stand.head_damage as u8,
-            owner: d.look.head_owner,
+                let yaw = (d.head_yaw - d.yaw + 180.0).rem_euclid(360.0) - 180.0;
+                [d.pitch, yaw, 0.0]
+            };
+            WornHead {
+                pos: d.pos,
+                body_yaw: d.yaw,
+                rot,
+                // Head pivot: 1 px down on an armor stand and a sneaking biped.
+                pivot_y: if stand || d.sneaking { 1.0 } else { 0.0 },
+                sneaking: d.sneaking,
+                child: d.child,
+                // `RenderPlayer.preRenderCallback` scales the whole entity.
+                scale: if matches!(d.class, Class::Player { .. }) {
+                    0.937_5
+                } else {
+                    1.0
+                },
+                kind: d.look.stand.head_damage as u8,
+                owner: d.look.head_owner,
+            }
         })
         .collect()
 }

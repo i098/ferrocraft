@@ -183,8 +183,8 @@ fn skulls_and_banners() {
     r.set_worn_heads(&[WornHead {
         pos: [0.5, 64.0, 12.5],
         body_yaw: 180.0,
-        head_yaw: 20.0,
-        pitch: 10.0,
+        rot: [10.0, 20.0, 0.0],
+        pivot_y: 0.0,
         sneaking: false,
         child: false,
         scale: 0.9375,

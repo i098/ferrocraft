@@ -20,7 +20,7 @@ use std::io::{self, Read};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -674,7 +674,7 @@ impl ModHost {
             .wait_timeout_while(s, FRAME_WAIT, |s| {
                 s.answer.is_none() && s.phase == Phase::Live
             })
-            .unwrap();
+            .unwrap_or_else(PoisonError::into_inner);
         s.player = None;
         match s.answer.take() {
             Some(answer) => {
@@ -787,7 +787,7 @@ impl ModHost {
             .wait_timeout_while(s, FRAME_WAIT, |s| {
                 s.chat_answer.is_none() && s.phase == Phase::Live
             })
-            .unwrap();
+            .unwrap_or_else(PoisonError::into_inner);
         let verdict = decide_chat(&mut s, false);
         if verdict.is_none() {
             s.chat_since = Some(Instant::now());
@@ -797,7 +797,11 @@ impl ModHost {
 
     /// The verdict of the held chat line: `None` while the JVM may still answer it, `Keep` after `CHAT_WAIT`.
     pub fn chat_held(&self) -> Option<ChatVerdict> {
-        let mut s = self.link.state.lock().unwrap();
+        let mut s = self
+            .link
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let give_up = s.chat_since.is_none_or(|t| t.elapsed() >= CHAT_WAIT);
         decide_chat(&mut s, give_up)
     }

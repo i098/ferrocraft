@@ -1,20 +1,24 @@
-//! The chest a minecart carries or a player holds. `MinecartRenderer.renderBlockInMinecart` and
+//! The chest a minecart carries or a player holds, and the skull or banner a dropped stack shows.
+//! `MinecartRenderer.renderBlockInMinecart` and
 //! `RenderItem.renderItem` draw a block of render type 2 through
 //! `TileEntityRendererChestHelper.renderByItem`, which runs the chest renderer for no tile: a single
 //! chest facing the default way with its lid shut (the ender chest and the trapped chest take their
 //! own texture). The cart's frame is that of any carried block, `vehicle::block_frame`; the hand's
 //! is `entity::item::held_chest`.
 
-use super::{emit_chest, skull_block, Batches, Mat, Skull, Tex};
+use super::{
+    banner_key, banner_sway, emit_banner, emit_chest, item_banner_frame, skull_block, Banner,
+    Batches, Mat, Skull, Tex,
+};
 use crate::entity::hanging::framed_block_entity;
 use crate::entity::helmet::SKULL;
-use crate::entity::item::{dropped_skull, held_chest};
+use crate::entity::item::{dropped_built_in, held_chest};
 use crate::entity::{vehicle, EntityDraw, Skins};
 use crate::hand;
 use crate::mesh::MeshData;
 
 /// The chest model of every cart in `draws` that carries a chest, ender chest or trapped chest, of
-/// every holder of one, the chest or skull in every item frame, and every dropped skull.
+/// every holder of one, the chest or skull in every item frame, and every dropped skull or banner.
 pub fn build_carried_chests(
     draws: &[EntityDraw],
     skins: &Skins,
@@ -38,14 +42,26 @@ pub fn build_carried_chests(
             out.light_since(mark, light(origin));
             continue;
         }
-        if let Some((s, frames)) = dropped_skull(d) {
+        if let Some((s, frames)) = dropped_built_in(d) {
             let mark = out.mark();
             let skull = Skull {
                 kind: s.damage as u8,
                 ..Skull::default()
             };
+            let banner = banner_key(&Banner {
+                base: (s.damage & 15) as u8,
+                layers: Vec::new(),
+            });
             for frame in &frames {
-                skull_block(&mut out, 1, skull, from_hand(frame, d.pos), skins);
+                let at = from_hand(frame, d.pos);
+                if s.id == SKULL {
+                    // `TileEntityItemStackRenderer` centres the skull and doubles it.
+                    let at = at.translate([-0.5, 0.0, -0.5]).scale([2.0; 3]);
+                    skull_block(&mut out, 1, skull, at, skins);
+                } else {
+                    let target = out.mesh(Tex::Named(banner.clone()));
+                    emit_banner(target, item_banner_frame(at), true, banner_sway(0.0));
+                }
             }
             out.light_since(mark, crate::entity::light_level(d, &light, false));
             continue;

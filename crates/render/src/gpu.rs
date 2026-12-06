@@ -1714,7 +1714,7 @@ impl Renderer {
             }
             Some(Held::Flat(flat, _, _)) => vec![(hand::flat(&hand, flat), HandTex::Item)],
             Some(Held::BuiltIn(mesh, display, _)) => {
-                vec![(hand::block(&hand, mesh, *display), HandTex::BuiltIn)]
+                vec![(hand::built_in(&hand, mesh, *display), HandTex::BuiltIn)]
             }
             _ => Vec::new(),
         }

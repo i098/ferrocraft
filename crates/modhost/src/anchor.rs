@@ -15,7 +15,7 @@
 
 use std::io::{self, Read, Write};
 
-use super::{ModHost, Phase, PLAYER_TICK_WAIT};
+use super::{ModHost, Phase, FRAME_WAIT};
 
 /// Subjects above this count are not sent; the nearest come first.
 pub const MAX_SUBJECTS: usize = 256;
@@ -117,12 +117,16 @@ pub(super) struct Slot {
 }
 
 impl ModHost {
-    /// What the mods draw in the world for these entities, once per frame. `None` while the JVM is not live or when it
-    /// does not answer in time: the engine then draws the vanilla tags. A late answer stalls like one of `overrides`.
+    /// What the mods draw in the world for these entities, once per frame. `None` while the JVM is not live: the engine
+    /// then draws the vanilla tags. When the JVM does not answer in `FRAME_WAIT`, the frame gets the last answer, and a
+    /// late answer stalls like one of `overrides`.
     pub fn anchor(&self, request: Request) -> Option<World> {
         let mut s = self.link.state.lock().unwrap();
-        if s.phase != Phase::Live || s.stalled {
+        if s.phase != Phase::Live {
             return None;
+        }
+        if s.frame_stalled {
+            return s.last.anchor.clone();
         }
         s.anchor.request = Some(request);
         s.anchor.answer = None;
@@ -130,14 +134,17 @@ impl ModHost {
         let (mut s, _) = self
             .link
             .answered
-            .wait_timeout_while(s, PLAYER_TICK_WAIT, |s| {
+            .wait_timeout_while(s, FRAME_WAIT, |s| {
                 s.anchor.answer.is_none() && s.phase == Phase::Live
             })
             .unwrap();
         s.anchor.request = None;
-        let answer = s.anchor.answer.take();
-        s.stalled = answer.is_none() && s.phase == Phase::Live;
-        answer
+        let Some(answer) = s.anchor.answer.take() else {
+            s.frame_stalled = s.phase == Phase::Live;
+            return s.last.anchor.clone().filter(|_| s.frame_stalled);
+        };
+        s.last.anchor = Some(answer.clone());
+        Some(answer)
     }
 }
 

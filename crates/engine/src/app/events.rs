@@ -138,6 +138,7 @@ impl App {
     fn connect(&mut self, host: &str, port: u16) {
         self.game = Game::new();
         self.ui.stats.clear();
+        self.ui.stats_seen = false;
         if let Some(r) = &mut self.renderer {
             r.clear_maps();
         }
@@ -205,6 +206,7 @@ impl App {
         self.ui.in_world = false;
         self.ui.dead = None;
         self.ui.stats.clear();
+        self.ui.stats_seen = false;
         self.ui.difficulty = None;
         self.awaiting_terrain = false;
         self.pending_pack = None;

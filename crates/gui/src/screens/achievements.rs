@@ -9,7 +9,7 @@ use world::inventory::ItemStack;
 
 use super::{
     centered, default_background, draw_buttons, key, key_name, press, release_all, wrap, Button,
-    Canvas, Ctx, Effect, Metrics, Mods, Nav, Screen, WHITE,
+    Canvas, Ctx, Effect, Metrics, Mods, Nav, Screen, Settings, Texts, WHITE,
 };
 
 /// One `Achievement`: its place in the tree, parent, frame style and item icon.
@@ -649,7 +649,7 @@ impl Achievements {
         ctx: &Ctx,
     ) {
         let w = c.width(name).max(120);
-        let desc = description(a, ctx);
+        let desc = description(a, ctx.texts, ctx.settings);
         let lines = wrap(ctx.metrics, &desc, w);
         let mut h = lines.len() as i32 * 9;
         if ctx.stats.has(a) {
@@ -751,18 +751,137 @@ impl Achievements {
 }
 
 /// `Achievement.getDescription`: only `openInventory` formats its text, with the inventory key.
-fn description(a: &Achievement, ctx: &Ctx) -> String {
+fn description(a: &Achievement, texts: &Texts, settings: &Settings) -> String {
     let key = format!("{}.desc", a.stat_name());
     if a.key == "openInventory" {
-        let code = ctx
-            .settings
+        let code = settings
             .keys
             .iter()
             .find(|k| k.desc == "key.inventory")
             .map_or(18, |k| k.code);
-        ctx.texts.fmt(&key, &[&key_name(code, ctx.texts)])
+        texts.fmt(&key, &[&key_name(code, texts)])
     } else {
-        ctx.tr(&key)
+        texts.tr(&key)
+    }
+}
+
+/// `GuiAchievement`: the toast at the top right, drawn over the game and every screen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Toast {
+    title: String,
+    description: String,
+    icon: (i16, i16),
+    /// `notificationTime`, in `Ctx::now_ms`.
+    since_ms: u64,
+    /// `permanentNotification`: the inventory hint, which stays until replaced.
+    permanent: bool,
+}
+
+impl Toast {
+    /// `NetHandlerPlayClient.handleStatistics`: an achievement newly unlocked after the first S37
+    /// shows "Achievement get!"; a first S37 without any achievement shows the inventory hint.
+    /// Call before the values are stored in `stats`.
+    pub fn from_stats(
+        stats: &PlayerStats,
+        values: &[(String, i32)],
+        first: bool,
+        texts: &Texts,
+        settings: &mut Settings,
+        now_ms: u64,
+    ) -> Option<Toast> {
+        let mut toast = None;
+        let mut any = false;
+        for (name, value) in values {
+            let Some(a) = name
+                .strip_prefix("achievement.")
+                .and_then(Achievement::by_key)
+            else {
+                continue;
+            };
+            if *value <= 0 {
+                continue;
+            }
+            any = true;
+            if !first && stats.read(name) == 0 {
+                toast = Some(Toast {
+                    title: texts.tr("achievement.get"),
+                    description: texts.tr(name),
+                    icon: a.icon,
+                    since_ms: now_ms,
+                    permanent: false,
+                });
+                if a.key == "openInventory" {
+                    settings.show_inventory_achievement_hint = false;
+                    let _ = settings.save();
+                }
+            }
+        }
+        if first && !any && settings.show_inventory_achievement_hint {
+            let a = &ACHIEVEMENTS[0];
+            toast = Some(Toast {
+                title: texts.tr(&a.stat_name()),
+                description: description(a, texts, settings),
+                icon: a.icon,
+                since_ms: now_ms + 2500,
+                permanent: true,
+            });
+        }
+        toast
+    }
+
+    /// `updateAchievementWindow`; false once a timed toast is over.
+    pub fn draw(&self, c: &mut dyn Canvas, ctx: &Ctx) -> bool {
+        let mut t = (ctx.now_ms as f64 - self.since_ms as f64) / 3000.0;
+        if !self.permanent {
+            if !(0.0..=1.0).contains(&t) {
+                return false;
+            }
+        } else if t > 0.5 {
+            t = 0.5;
+        }
+        let mut d = t * 2.0;
+        if d > 1.0 {
+            d = 2.0 - d;
+        }
+        let d = (1.0 - d * 4.0).max(0.0).powi(4);
+        let (x, y) = (ctx.width - 160, -((d * 36.0) as i32));
+        sheet(c, x, y, (96, 202), (160, 32), gray(1.0));
+        if self.permanent {
+            for (i, line) in wrap(ctx.metrics, &self.description, 120).iter().enumerate() {
+                c.text(
+                    line,
+                    (x + 30) as f32,
+                    (y + 7 + 9 * i as i32) as f32,
+                    WHITE,
+                    false,
+                );
+            }
+        } else {
+            c.text(
+                &self.title,
+                (x + 30) as f32,
+                (y + 7) as f32,
+                0xFFFF_FF00,
+                false,
+            );
+            c.text(
+                &self.description,
+                (x + 30) as f32,
+                (y + 18) as f32,
+                WHITE,
+                false,
+            );
+        }
+        if let Some(icons) = ctx.icons {
+            let stack = ItemStack {
+                id: self.icon.0,
+                count: 1,
+                damage: self.icon.1,
+                nbt: None,
+            };
+            icons.draw_ambient(c, &stack, x + 8, y + 8);
+        }
+        true
     }
 }
 
@@ -870,6 +989,37 @@ mod tests {
         let roots: Vec<_> = ACHIEVEMENTS.iter().filter(|a| a.parent.is_none()).collect();
         assert_eq!(roots.len(), 1);
         assert_eq!(roots[0].key, "openInventory");
+    }
+
+    /// `handleStatistics`: the hint on a first S37 without achievements, the toast only for an
+    /// achievement newly unlocked after the first S37, and the hint switched off by it.
+    #[test]
+    fn toast_follows_handle_statistics() {
+        let dir = std::env::temp_dir().join(format!("fc-toast-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut settings = Settings::new(dir.clone());
+        let texts = Texts::default();
+        let mut stats = PlayerStats::default();
+        let inv = vec![("achievement.openInventory".to_owned(), 1)];
+        let hint = Toast::from_stats(&stats, &[], true, &texts, &mut settings, 0).unwrap();
+        assert!(hint.permanent && hint.since_ms == 2500);
+        assert_eq!(
+            Toast::from_stats(&stats, &inv, true, &texts, &mut settings, 0),
+            None
+        );
+        let got = Toast::from_stats(&stats, &inv, false, &texts, &mut settings, 7).unwrap();
+        assert!(!got.permanent && got.since_ms == 7 && got.icon == (340, 0));
+        assert!(!settings.show_inventory_achievement_hint);
+        stats.set("achievement.openInventory", 1);
+        assert_eq!(
+            Toast::from_stats(&stats, &inv, false, &texts, &mut settings, 9),
+            None
+        );
+        assert_eq!(
+            Toast::from_stats(&stats, &[], true, &texts, &mut settings, 0),
+            None
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The table and its display bounds, as the real `AchievementList` registers them.

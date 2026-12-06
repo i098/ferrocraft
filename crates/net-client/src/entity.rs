@@ -182,6 +182,8 @@ fn size_meta(meta: &Metadata) -> SizeMeta {
             _ => None,
         },
         powered: byte(17),
+        creeper_state: byte(16),
+        ignited: byte(18),
     }
 }
 

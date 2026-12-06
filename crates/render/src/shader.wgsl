@@ -131,13 +131,21 @@ fn fs_world(i: WorldOut) -> @location(0) vec4<f32> {
     if (t.a < 0.1 && !solid) {
         discard;
     }
-    // Entities flashing red carry +2 on the block light (`entity::HURT_FLAG`).
-    let hurt = i.light.y > 1.5;
-    let block = select(i.light.y, i.light.y - 2.0, hurt);
+    // Entities flashing red carry +2 on the block light (`entity::HURT_FLAG`); a creeper blinking
+    // white carries +4 plus twice its alpha byte (`entity::WHITE_FLAG`).
+    let white = i.light.y > 3.5;
+    let hurt = i.light.y > 1.5 && !white;
+    let w = i.light.y - 4.0;
+    let alpha = floor(w * 0.5);
+    let block = select(select(i.light.y, i.light.y - 2.0, hurt), w - 2.0 * alpha, white);
     var rgb = t.rgb * i.color.rgb * lightmap(i.light.x, block);
     if (hurt) {
         // `setBrightness`: GL_INTERPOLATE of the red constant over the lit texture by 0.3.
         rgb = mix(rgb, g.hurt.rgb, g.hurt.a);
+    }
+    if (white) {
+        // `setBrightness` puts `1 - alpha / 255` of `getColorMultiplier` as the white interpolant.
+        rgb = mix(rgb, vec3<f32>(1.0), 1.0 - alpha / 255.0);
     }
     let d = length(i.world - g.eye.xyz);
     var fog = clamp((g.fog.y - d) / (g.fog.y - g.fog.x), 0.0, 1.0);

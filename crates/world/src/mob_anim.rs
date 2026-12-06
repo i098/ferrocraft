@@ -3,6 +3,8 @@
 const GOLEM: u8 = 99;
 const WOLF: u8 = 95;
 const RABBIT: u8 = 101;
+/// `EntityCreeper.fuseTime`.
+const CREEPER_FUSE: i32 = 30;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MobAnim {
@@ -32,6 +34,9 @@ pub struct MobAnim {
     pub horse: crate::horse::HorseAnim,
     /// Guardian tail wag and spike extension.
     pub guardian: Guardian,
+    /// Creeper `timeSinceIgnited` and `lastActiveTime`.
+    pub swell: i32,
+    pub last_swell: i32,
 }
 
 impl MobAnim {
@@ -65,6 +70,18 @@ impl MobAnim {
             self.jump_duration = 0;
         }
         self.tick_wolf();
+    }
+
+    /// The swell part of `EntityCreeper.onUpdate`; `state` is `getCreeperState`, 1 once ignited.
+    pub fn tick_creeper(&mut self, state: i32) {
+        self.last_swell = self.swell;
+        self.swell = (self.swell + state).clamp(0, CREEPER_FUSE);
+    }
+
+    /// `EntityCreeper.getCreeperFlashIntensity`.
+    pub fn creeper_flash(&self, partial: f32) -> f32 {
+        (self.last_swell as f32 + (self.swell - self.last_swell) as f32 * partial)
+            / (CREEPER_FUSE - 2) as f32
     }
 
     /// The wolf part of `EntityWolf.onUpdate`: the begging ease, wetness and the shake timer.

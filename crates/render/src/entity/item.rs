@@ -126,7 +126,8 @@ fn geometry(
     turns: &DialTurns,
     dial: &mut Option<(usize, usize)>,
 ) -> Option<Vec<Layer>> {
-    let sprites = name.filter(|_| damage >= 0).and_then(|name| {
+    // A negative damage is a block form below id 256, else a held variant (`held_variant`).
+    let sprites = name.filter(|_| damage >= 0 || id >= 256).and_then(|name| {
         let (textures, _) = hand::flat_model(read, name)?;
         let layers: Vec<Layer> = textures
             .into_iter()
@@ -888,6 +889,28 @@ mod tests {
                 (q[0].color[0] - want).abs() < 1e-3,
                 "{n:?}: {:?}",
                 q[0].color
+            );
+        }
+    }
+
+    /// #990: a drawn bow or a cast rod (negative `held_variant` damage) reads its own item model,
+    /// so `LayerHeldItem` draws it in third person; it is not taken as a block form.
+    #[test]
+    fn held_variants_read_their_pulling_and_cast_models() {
+        for (id, damage, want) in [
+            (261, -1, "models/item/bow_pulling_0.json"),
+            (261, -3, "models/item/bow_pulling_2.json"),
+            (346, -1, "models/item/fishing_rod_cast.json"),
+        ] {
+            let mut asked = Vec::new();
+            let mut read = |p: &str| {
+                asked.push(p.to_owned());
+                None
+            };
+            resolve(&mut read, &textured(), id, damage, &DialTurns::default());
+            assert!(
+                asked.iter().any(|p| p == want),
+                "{id}:{damage} asked {asked:?}"
             );
         }
     }

@@ -696,12 +696,12 @@ fn drop_base(d: &EntityDraw, ground_scale_y: f32) -> Mat {
     ])
 }
 
-/// A dropped skull: its `builtin/entity` model is 3D with no ground transform, so each copy takes
-/// the bob, the spin, its jitter, the two `scale(0.5)` and the `translate(-0.5)` of
-/// `RenderItem.renderItem`, then the `translate(-0.5, 0, -0.5)` and `scale(2)` of
-/// `TileEntityItemStackRenderer`. Frames map block units to the world relative to `d.pos`.
-pub(crate) fn dropped_skull(d: &EntityDraw) -> Option<(Stack, Vec<Mat>)> {
-    let s = dropped(d).filter(|s| s.id == super::helmet::SKULL)?;
+/// A dropped skull or banner: its `builtin/entity` model is 3D with no ground transform, so each
+/// copy takes the bob, the spin, its jitter, and the two `scale(0.5)` and the `translate(-0.5)` of
+/// `RenderItem.renderItem`; `TileEntityItemStackRenderer` adds its own frame after that. Frames
+/// map block units to the world relative to `d.pos`.
+pub(crate) fn dropped_built_in(d: &EntityDraw) -> Option<(Stack, Vec<Mat>)> {
+    let s = dropped(d).filter(|s| matches!(s.id, super::helmet::SKULL | BANNER))?;
     let base = drop_base(d, 1.0);
     let mut random = JavaRandom::new(187);
     let frames = (0..copy_count(s.count))
@@ -711,13 +711,13 @@ pub(crate) fn dropped_skull(d: &EntityDraw) -> Option<(Stack, Vec<Mat>)> {
                 jitter(&mut random, i),
                 scale(0.25),
                 translate(-0.5, -0.5, -0.5),
-                translate(-0.5, 0.0, -0.5),
-                scale(2.0),
             ])
         })
         .collect();
     Some((s, frames))
 }
+
+pub(crate) const BANNER: i16 = 425;
 
 /// The random offset of block copy `i` of a dropped stack; the first copy stays put.
 fn jitter(random: &mut JavaRandom, i: usize) -> Mat {

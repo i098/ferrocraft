@@ -275,6 +275,29 @@ pub fn block(hand: &Hand, mesh: &MeshData, display: Mat) -> Draw {
     }
 }
 
+/// [`block`] for a `builtin/entity` model (chest, skull, banner): `TileEntityItemStackRenderer`
+/// draws it under `enableStandardItemLighting`, so each quad takes the item light of its face.
+pub fn built_in(hand: &Hand, mesh: &MeshData, display: Mat) -> Draw {
+    let mut draw = block(hand, mesh, display);
+    for quad in draw.vertices.chunks_mut(4) {
+        let [a, b, c] = [0, 1, 2].map(|i| quad.get(i).map_or([0.0; 3], |v| v.pos));
+        let (u, v) = (
+            [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
+            [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
+        );
+        let n = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        let shade = item_light(&draw.model, n, &hand.look);
+        for v in quad {
+            v.color = [shade, shade, shade, 1.0];
+        }
+    }
+    draw
+}
+
 /// `TextureCompass` and `TextureClock` turn the needle once per client tick; the frame of the
 /// vertical sprite strip is `(int)((turns + 1.0) * frames) % frames`.
 pub fn dial_frame(turns: f64, frames: usize) -> usize {

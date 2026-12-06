@@ -713,6 +713,18 @@ impl Entity {
         b.hit_sound.map(|(pos, pitch)| Fx::BowHit { pos, pitch })
     }
 
+    /// Creeper swell: `hasIgnited` forces state 1, else `getCreeperState` (unset = 0xFF = -1).
+    fn tick_creeper(&mut self) {
+        if self.kind != Kind::Mob(CREEPER) || self.death_time != 0 {
+            return;
+        }
+        let state = if self.meta.ignited.unwrap_or(0) != 0 {
+            1
+        } else {
+            i32::from(self.meta.creeper_state.unwrap_or(0xFF) as i8)
+        };
+        self.anim.tick_creeper(state);
+    }
     /// One client tick: interpolation toward the server pose, limb swing, swing and hurt timers.
     fn tick(
         &mut self,
@@ -823,14 +835,7 @@ impl Entity {
             self.death_time += 1;
         }
         self.sheep_timer = (self.sheep_timer - 1).max(0);
-        if self.kind == Kind::Mob(CREEPER) && self.death_time == 0 {
-            let state = if self.meta.ignited.unwrap_or(0) != 0 {
-                1
-            } else {
-                i32::from(self.meta.creeper_state.unwrap_or(0xFF) as i8)
-            };
-            self.anim.tick_creeper(state);
-        }
+        self.tick_creeper();
         self.anim.begging = self.meta.begging == Some(1);
         self.anim.tick();
         self.anim.horse.tick(self.meta.horse_flags.unwrap_or(0));

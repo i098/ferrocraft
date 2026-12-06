@@ -238,6 +238,28 @@ pub(super) fn dir(m: &Mat, n: V3) -> V3 {
 
 /// Face shade of a world-space normal: lit from above like the entity boxes (top 1, side 0.8,
 /// bottom 0.5).
+/// `enableStandardItemLighting`: the directions toward `LIGHT0` and `LIGHT1` in eye space, after the
+/// call's `rotate(135, 0, 1, 0)` and the `scale(-1, 1, 1) rotateZ(180)` already on the stack.
+fn lights() -> [V3; 2] {
+    let (s, c) = 135f32.to_radians().sin_cos();
+    [[0.2, 1.0, -0.7], [-0.2, 1.0, 0.7]].map(|l| {
+        let len = dot(l, l).sqrt();
+        let (x, y, z) = (l[0] / len, l[1] / len, l[2] / len);
+        // Ry(135), then diag(1, -1, 1).
+        [x * c + z * s, -y, -x * s + z * c]
+    })
+}
+
+pub(super) fn dot(a: V3, b: V3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// Two lights of 0.6 over the 0.4 ambient term, for a unit normal in eye space.
+pub(super) fn brightness(normal: V3) -> f32 {
+    let lit: f32 = lights().iter().map(|&l| dot(normal, l).max(0.0)).sum();
+    (0.4 + 0.6 * lit).min(1.0)
+}
+
 pub(super) fn shade(n: V3) -> f32 {
     if super::UNSHADED.get() {
         return 1.0;
@@ -377,10 +399,10 @@ impl Items {
                 let tint = [16, 8, 0].map(|s| ((rgb >> s) & 0xFF) as f32 / 255.0);
                 for (quad, n) in vertices.chunks_mut(4).zip(normals) {
                     let n = normal_to_world(*n);
-                    let s = if self.gl_lit && !super::UNSHADED.get() {
-                        super::mooshroom::gl_light(n)
-                    } else {
-                        shade(n)
+                    let s = match (self.gl_lit, super::UNSHADED.get()) {
+                        (true, true) => brightness(n),
+                        (true, false) => super::mooshroom::gl_light(n),
+                        (false, _) => shade(n),
                     };
                     for v in quad {
                         v.color = [s * tint[0], s * tint[1], s * tint[2], 1.0];
@@ -616,7 +638,16 @@ fn held(out: &mut Items, d: &EntityDraw, m: &ItemModel, level: [f32; 2]) {
     let normal = |n: V3| {
         let [x, y, z] = dir(&mat, n);
         if !m.gui3d {
-            return [-x, -y, z];
+            let q = [-x, -y, z];
+            if super::UNSHADED.get() {
+                // The GUI lights a sprite with these normals, not with the faces it projects; it
+                // tilts them by the pitch and turns them to eye space (`rotateZ(180)`).
+                let (st, ct) = d.pitch.to_radians().sin_cos();
+                let e = [q[0], -(q[1] * ct - q[2] * st), q[1] * st + q[2] * ct];
+                let len = e.iter().map(|c| c * c).sum::<f32>().sqrt().max(1e-6);
+                return e.map(|c| c / len);
+            }
+            return q;
         }
         // Turn the block normal with the body, without rounding at the world position.
         let t = local.world([x * 16.0, y * 16.0, z * 16.0]);

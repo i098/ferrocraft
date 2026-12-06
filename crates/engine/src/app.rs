@@ -163,6 +163,10 @@ pub struct App {
     view_bob: play::ViewBob,
     /// When the last frame was shown, for the `maxFps` limit.
     last_frame: Instant,
+    /// Monitor refresh rate in Hz while vsync is on; vsync then paces any `maxFps` at or above it.
+    vsync_hz: Option<u32>,
+    /// `FERROCRAFT_FRAME_LOG=<file>`: one frame-to-frame time in microseconds per line.
+    frame_log: Option<(std::io::BufWriter<std::fs::File>, Instant)>,
     /// Seed of `FontRenderer.fontRandom` for `§k` glyphs; moves on every frame.
     font_seed: u32,
     /// `ItemRenderer.equippedProgress` and its previous value, with the item shown.
@@ -252,6 +256,10 @@ impl App {
             mod_drawn: mod_world::Drawn::default(),
             view_bob: play::ViewBob::default(),
             last_frame: Instant::now(),
+            vsync_hz: None,
+            frame_log: std::env::var_os("FERROCRAFT_FRAME_LOG")
+                .and_then(|p| std::fs::File::create(p).ok())
+                .map(|f| (std::io::BufWriter::new(f), Instant::now())),
             font_seed: 1,
             equip: (1.0, 1.0, None),
             sky_darkness: Default::default(),
@@ -430,6 +438,7 @@ impl App {
             let m = gui::Metrics(self.renderer.as_ref().and_then(Renderer::font));
             self.hud.chat.refresh(m);
         }
+        self.vsync_hz = vsync.then(|| self.refresh_hz()).flatten();
         if let Some(w) = &self.window {
             if w.fullscreen().is_some() != fullscreen {
                 w.set_fullscreen(fullscreen.then_some(winit::window::Fullscreen::Borderless(None)));
@@ -468,15 +477,24 @@ impl App {
         } else {
             self.ui.settings.max_fps
         };
-        if (1..260).contains(&limit) {
-            let due = self.last_frame + Duration::from_secs_f64(1.0 / f64::from(limit));
-            if due > Instant::now() {
-                el.set_control_flow(ControlFlow::WaitUntil(due));
-                return false;
-            }
+        // With vsync at a limit the display already meets, a timer limiter wakes just after a
+        // vblank on some frames and halves their rate (70 fps judder at 120 Hz); vsync paces them.
+        let vsync_paced = self
+            .vsync_hz
+            .is_some_and(|hz| i64::from(limit) >= i64::from(hz));
+        let now = Instant::now();
+        let period = ((1..260).contains(&limit) && !vsync_paced)
+            .then(|| Duration::from_secs_f64(1.0 / f64::from(limit)));
+        let due = period.map(|p| (self.last_frame + p, p));
+        if let Some((due, _)) = due.filter(|(due, _)| *due > now) {
+            el.set_control_flow(ControlFlow::WaitUntil(due));
+            return false;
         }
         el.set_control_flow(ControlFlow::Poll);
-        self.last_frame = Instant::now();
+        // Keep the schedule on `due` so wake-up lateness does not drift the rate below `limit`.
+        self.last_frame = due
+            .filter(|(due, p)| now - *due < *p)
+            .map_or(now, |(due, _)| due);
         true
     }
 
@@ -901,7 +919,26 @@ impl App {
         ghosts.iter().map(draw).collect()
     }
 
+    /// Rounded refresh rate of the window's monitor.
+    fn refresh_hz(&self) -> Option<u32> {
+        let mhz = self
+            .window
+            .as_ref()?
+            .current_monitor()?
+            .refresh_rate_millihertz()?;
+        Some((mhz + 500) / 1000)
+    }
+
+    fn log_frame(&mut self) {
+        if let Some((log, last)) = &mut self.frame_log {
+            let now = Instant::now();
+            let _ = std::io::Write::write_fmt(log, format_args!("{}\n", (now - *last).as_micros()));
+            *last = now;
+        }
+    }
+
     fn draw(&mut self) {
+        self.log_frame();
         let local_slim = self.local_slim();
         let frac = self.tick_frac();
         let cam = self.camera(frac);

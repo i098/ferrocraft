@@ -19,19 +19,33 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
-/// Left and right gains of a source: the pan is the source direction on the listener's right
-/// axis, `look x up` (the OpenAL basis `updateListenerPosition` sets). Centered gives 1 and 1.
+/// Left and right gains of a source, as OpenAL Soft 1.15.1 (`CalcSourceParams`, stereo, no HRTF)
+/// in the listener basis vanilla sets: forward `look`, up `look` turned 90 degrees up, right
+/// `look x up`. The horizontal part `h` of the unit direction pans with constant power between
+/// speakers at -90 and +90 degrees; the vertical part adds `sqrt(1/2) * (1 - h)` to each channel.
 fn pan_gains(eye: [f64; 3], look: [f64; 3], src: [f64; 3]) -> [f32; 2] {
-    let (rx, rz) = (-look[2], look[0]);
-    let rn = rx.hypot(rz);
+    let ambient = std::f64::consts::FRAC_1_SQRT_2;
+    let hn = look[0].hypot(look[2]);
     let d = distance(eye, src);
-    if rn < 1e-6 || d < 1e-6 {
-        return [1.0, 1.0];
+    // `look_vector` keeps a tiny horizontal part at pitch +-90, enough for the yaw.
+    if hn == 0.0 || d <= f64::from(f32::EPSILON) {
+        return [ambient as f32; 2];
     }
-    let pan = (((src[0] - eye[0]) * rx + (src[2] - eye[2]) * rz) / (rn * d)).clamp(-1.0, 1.0);
+    let (fx, fz) = (look[0] / hn, look[2] / hn);
+    let v = [
+        (src[0] - eye[0]) / d,
+        (src[1] - eye[1]) / d,
+        (src[2] - eye[2]) / d,
+    ];
+    let x = -v[0] * fz + v[2] * fx;
+    let z = v[0] * look[0] + v[1] * look[1] + v[2] * look[2];
+    let h = x.hypot(z).min(1.0);
+    // Behind the listener mirrors to the front: the pair of speakers wraps through the back.
+    let a = 0.5 + x.atan2(z.abs()) / std::f64::consts::PI;
+    let ambient = ambient * (1.0 - h);
     [
-        (1.0 - pan).sqrt().min(1.0) as f32,
-        (1.0 + pan).sqrt().min(1.0) as f32,
+        ((1.0 - a).sqrt() * h).max(ambient) as f32,
+        (a.sqrt() * h).max(ambient) as f32,
     ]
 }
 
@@ -181,14 +195,23 @@ impl Sound {
         let Ok(dec) = Decoder::try_from(file) else {
             return;
         };
-        let player = Player::connect_new(self.sink.mixer());
-        player.set_volume(gain);
         let src = dec.speed((pitch * v.pitch).clamp(0.5, 2.0));
-        match pan {
-            Some([l, r]) => player.append(ChannelVolume::new(src, vec![l, r])),
-            None => player.append(src),
-        }
+        let player = match pan {
+            Some([l, r]) => self.start(ChannelVolume::new(src, vec![l, r]), gain),
+            None => self.start(src, gain),
+        };
         self.players.push(player);
+    }
+
+    /// A player already holding `src` at `volume` when the mixer gets it. The mixer reads the
+    /// channel count of a new source for its first span: an empty player reports mono, so the first 512
+    /// samples of a stereo source played as mono (a click and high-frequency noise at the start).
+    fn start(&self, src: impl Source + Send + 'static, volume: f32) -> Player {
+        let (player, out) = Player::new();
+        player.set_volume(volume);
+        player.append(src);
+        self.sink.mixer().add(out);
+        player
     }
 
     /// Server `SoundEffect` (0x29): `x/y/z` are fixed-point (eighths of a block).
@@ -272,8 +295,7 @@ impl Sound {
         let Ok(dec) = Decoder::try_from(file) else {
             return;
         };
-        let player = Player::connect_new(self.sink.mixer());
-        player.append(dec);
+        let player = self.start(dec, 0.0);
         self.records.insert(pos, (player, v.volume));
         self.update_records();
     }
@@ -332,9 +354,7 @@ impl Sound {
         let Ok(dec) = Decoder::try_from(file) else {
             return;
         };
-        let player = Player::connect_new(self.sink.mixer());
-        player.set_volume(self.gain(Category::Music) * v.volume);
-        player.append(dec);
+        let player = self.start(dec, self.gain(Category::Music) * v.volume);
         self.music = Some(player);
     }
 }
@@ -350,10 +370,19 @@ mod tests {
         assert!(r > l);
         let [l, r] = pan_gains([0.0; 3], [0.0, 0.0, 1.0], [4.0, 0.0, 0.0]);
         assert!(l > r);
-        assert_eq!(
-            pan_gains([0.0; 3], [0.0, 0.0, 1.0], [0.0, 0.0, 4.0]),
-            [1.0, 1.0]
-        );
+        let [l, r] = pan_gains([0.0; 3], [0.0, 0.0, 1.0], [0.0, 0.0, 4.0]);
+        assert!((l - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6 && l == r);
+        // Behind on the right mirrors to front right: 45 degrees off the right speaker.
+        let [l, r] = pan_gains([0.0; 3], [0.0, 0.0, 1.0], [-4.0, 0.0, -4.0]);
+        assert!((r - 0.75f32.sqrt()).abs() < 1e-6 && (l - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn source_below_the_eye_while_looking_down_dips_like_openal() {
+        // Vanilla 1.8.9, pitch 20, `note.harp` 0.12 below the eye: -6.64 dB versus gain 1.
+        let p = 20f64.to_radians();
+        let [l, r] = pan_gains([0.0; 3], [0.0, -p.sin(), p.cos()], [0.0, -0.12, 0.0]);
+        assert!(l == r && (l - 0.4656).abs() < 0.01, "{l}");
     }
 
     #[test]

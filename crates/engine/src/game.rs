@@ -706,6 +706,22 @@ impl Game {
         boarded.then_some(Effect::Mounted)
     }
 
+    /// Bed events of the own player: `handleUseBed` -> `trySleep`, and animation 2 ->
+    /// `wakeUpPlayer(false, false, false)`.
+    fn apply_bed(&mut self, ev: &NetEvent) {
+        match *ev {
+            NetEvent::UseBed { entity_id, pos } if entity_id == self.entity_id => {
+                (self.bed, self.sleep_timer) = (Some(pos), 0);
+            }
+            NetEvent::Entity(EntityEvent::Animation { id, animation: 2 })
+                if id == self.entity_id =>
+            {
+                (self.bed, self.sleep_timer) = (None, 100);
+            }
+            _ => {}
+        }
+    }
+
     fn apply_state(&mut self, ev: NetEvent) {
         match ev {
             NetEvent::Entity(EntityEvent::Velocity { id, vel }) if id == self.entity_id => {
@@ -732,16 +748,6 @@ impl Game {
             {
                 self.hurt_timer = HURT_TICKS;
             }
-            // `handleUseBed` -> `trySleep`.
-            NetEvent::UseBed { entity_id, pos } if entity_id == self.entity_id => {
-                (self.bed, self.sleep_timer) = (Some(pos), 0);
-            }
-            // Animation 2 -> `wakeUpPlayer(false, false, false)`.
-            NetEvent::Entity(EntityEvent::Animation { id, animation: 2 })
-                if id == self.entity_id =>
-            {
-                (self.bed, self.sleep_timer) = (None, 100);
-            }
             NetEvent::Entity(EntityEvent::Status {
                 id,
                 status: s @ (2 | 33 | 36 | 37),
@@ -766,7 +772,7 @@ impl Game {
             NetEvent::SpawnPosition { x, y, z } => self.spawn = [x, y, z],
             NetEvent::GameState { reason, value } => self.weather.apply(reason, value),
             NetEvent::Disconnect(r) => self.disconnected = Some(r),
-            _ => {}
+            ev => self.apply_bed(&ev),
         }
     }
 
@@ -888,12 +894,7 @@ impl Game {
         } else {
             (self.death_ticks + 1).min(21)
         };
-        // `EntityPlayer.onUpdate`.
-        self.sleep_timer = match (self.bed, self.sleep_timer) {
-            (Some(_), t) => (t + 1).min(100),
-            (None, t) if t > 0 && t + 1 < 110 => t + 1,
-            _ => 0,
-        };
+        self.sleep_timer = next_sleep_timer(self.bed.is_some(), self.sleep_timer);
         let store = &self.store;
         let rained_on = raining_at(store, self.weather.strengths().0);
         self.entities
@@ -1255,6 +1256,15 @@ impl Game {
         touched.dedup();
         let effects = touched.into_iter().map(|(x, z)| Effect::Upload(x, z));
         (actions, effects.collect())
+    }
+}
+
+/// `EntityPlayer.onUpdate`: the sleep timer counts to 100 in bed, then from 100 to 110 after waking.
+fn next_sleep_timer(in_bed: bool, t: i32) -> i32 {
+    match (in_bed, t) {
+        (true, t) => (t + 1).min(100),
+        (false, t) if t > 0 && t + 1 < 110 => t + 1,
+        _ => 0,
     }
 }
 

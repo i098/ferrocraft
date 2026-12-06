@@ -7,6 +7,15 @@ use render::Camera;
 const BED: u16 = 26;
 
 impl App {
+    /// `EntityRenderer.renderHand`: first person, HUD shown, alive, not a spectator and not in bed.
+    pub(super) fn hand_visible(&self) -> bool {
+        !self.hide_hud
+            && self.perspective == 0
+            && self.game.player.is_some()
+            && self.game.gamemode != 3
+            && self.game.bed.is_none()
+    }
+
     /// `Minecraft.runTick`: `GuiSleepMP` opens while the player sleeps and no screen is open, and
     /// closes when the player wakes.
     pub(super) fn sleep_tick(&mut self) {

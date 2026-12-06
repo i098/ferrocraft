@@ -1041,6 +1041,7 @@ impl App {
             .map(|(id, damage, glint, dye)| (id, self.held_variant(id, damage), glint, dye));
         let fluid = self.fluid_at(cam.pos);
         let axes = self.debug_axes();
+        let hand_visible = self.hand_visible();
         let Some(r) = &mut self.renderer else { return };
         for (name, png) in textures {
             r.register_texture(&name, &png);
@@ -1092,25 +1093,18 @@ impl App {
                 phase_ms: (now % 3000) as u32,
             }
         }));
-        r.set_hand(
-            (!self.hide_hud
-                && self.perspective == 0
-                && self.game.player.is_some()
-                && self.game.gamemode != 3
-                && self.game.bed.is_none())
-            .then(|| Hand {
-                held: hand_item.map(|(id, damage, _, dye)| HeldKind::Item { id, damage, dye }),
-                swing,
-                lowered,
-                using,
-                glint: hand_item.is_some_and(|h| h.2),
-                arm: render::ArmSkin {
-                    slim: local_slim,
-                    parts: self.ui.settings.model_parts,
-                },
-                look,
-            }),
-        );
+        r.set_hand(hand_visible.then(|| Hand {
+            held: hand_item.map(|(id, damage, _, dye)| HeldKind::Item { id, damage, dye }),
+            swing,
+            lowered,
+            using,
+            glint: hand_item.is_some_and(|h| h.2),
+            arm: render::ArmSkin {
+                slim: local_slim,
+                parts: self.ui.settings.model_parts,
+            },
+            look,
+        }));
         r.set_on_fire(
             self.perspective == 0
                 && self.game.player.is_some()

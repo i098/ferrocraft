@@ -438,15 +438,7 @@ impl App {
             let m = gui::Metrics(self.renderer.as_ref().and_then(Renderer::font));
             self.hud.chat.refresh(m);
         }
-        self.vsync_hz = vsync
-            .then(|| {
-                self.window
-                    .as_ref()?
-                    .current_monitor()?
-                    .refresh_rate_millihertz()
-            })
-            .flatten()
-            .map(|mhz| (mhz + 500) / 1000);
+        self.vsync_hz = vsync.then(|| self.refresh_hz()).flatten();
         if let Some(w) = &self.window {
             if w.fullscreen().is_some() != fullscreen {
                 w.set_fullscreen(fullscreen.then_some(winit::window::Fullscreen::Borderless(None)));
@@ -491,20 +483,18 @@ impl App {
             .vsync_hz
             .is_some_and(|hz| i64::from(limit) >= i64::from(hz));
         let now = Instant::now();
-        if (1..260).contains(&limit) && !vsync_paced {
-            let period = Duration::from_secs_f64(1.0 / f64::from(limit));
-            let due = self.last_frame + period;
-            if due > now {
-                el.set_control_flow(ControlFlow::WaitUntil(due));
-                return false;
-            }
-            el.set_control_flow(ControlFlow::Poll);
-            // Keep the schedule on `due` so wake-up lateness does not drift the rate below `limit`.
-            self.last_frame = if now - due < period { due } else { now };
-            return true;
+        let period = ((1..260).contains(&limit) && !vsync_paced)
+            .then(|| Duration::from_secs_f64(1.0 / f64::from(limit)));
+        let due = period.map(|p| (self.last_frame + p, p));
+        if let Some((due, _)) = due.filter(|(due, _)| *due > now) {
+            el.set_control_flow(ControlFlow::WaitUntil(due));
+            return false;
         }
         el.set_control_flow(ControlFlow::Poll);
-        self.last_frame = now;
+        // Keep the schedule on `due` so wake-up lateness does not drift the rate below `limit`.
+        self.last_frame = due
+            .filter(|(due, p)| now - *due < *p)
+            .map_or(now, |(due, _)| due);
         true
     }
 
@@ -929,12 +919,26 @@ impl App {
         ghosts.iter().map(draw).collect()
     }
 
-    fn draw(&mut self) {
+    /// Rounded refresh rate of the window's monitor.
+    fn refresh_hz(&self) -> Option<u32> {
+        let mhz = self
+            .window
+            .as_ref()?
+            .current_monitor()?
+            .refresh_rate_millihertz()?;
+        Some((mhz + 500) / 1000)
+    }
+
+    fn log_frame(&mut self) {
         if let Some((log, last)) = &mut self.frame_log {
             let now = Instant::now();
             let _ = std::io::Write::write_fmt(log, format_args!("{}\n", (now - *last).as_micros()));
             *last = now;
         }
+    }
+
+    fn draw(&mut self) {
+        self.log_frame();
         let local_slim = self.local_slim();
         let frac = self.tick_frac();
         let cam = self.camera(frac);

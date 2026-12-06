@@ -715,6 +715,16 @@ impl Game {
         }
     }
 
+    /// Animation 2 of the own player -> `wakeUpPlayer(false, false, false)`.
+    fn apply_entity_event(&mut self, e: EntityEvent) {
+        if let EntityEvent::Animation { id, animation: 2 } = e {
+            if id == self.entity_id {
+                (self.bed, self.sleep_timer) = (None, 100);
+            }
+        }
+        self.apply_entity(e);
+    }
+
     fn apply_state(&mut self, ev: NetEvent) {
         match ev {
             NetEvent::Entity(EntityEvent::Velocity { id, vel }) if id == self.entity_id => {
@@ -741,18 +751,11 @@ impl Game {
             {
                 self.hurt_timer = HURT_TICKS;
             }
-            // Animation 2 -> `wakeUpPlayer(false, false, false)`; it must come before the
-            // generic entity arm, which takes every other entity event.
-            NetEvent::Entity(EntityEvent::Animation { id, animation: 2 })
-                if id == self.entity_id =>
-            {
-                (self.bed, self.sleep_timer) = (None, 100);
-            }
             NetEvent::Entity(EntityEvent::Status {
                 id,
                 status: s @ (2 | 33 | 36 | 37),
             }) if id == self.entity_id => self.start_damage(s),
-            NetEvent::Entity(e) => self.apply_entity(e),
+            NetEvent::Entity(e) => self.apply_entity_event(e),
             NetEvent::PlayerPosLook {
                 x,
                 y,

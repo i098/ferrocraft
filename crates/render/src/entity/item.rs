@@ -632,12 +632,7 @@ fn held(out: &mut Items, d: &EntityDraw, m: &ItemModel, level: [f32; 2]) {
 /// `ItemEntityRenderer.render`: bob, spin and one to five copies by stack size.
 fn draw_drop(out: &mut Items, d: &EntityDraw, stack: Stack, m: &ItemModel, level: [f32; 2]) {
     let copies = copy_count(stack.count);
-    let bob = ((d.age / 10.0 + d.hover_start).sin()) * 0.1 + 0.1;
-    let spin = (d.age / 20.0 + d.hover_start).to_degrees();
-    let mut base = chain(&[
-        translate(0.0, bob + 0.25 * m.ground_scale[1], 0.0),
-        rotate(spin, 1),
-    ]);
+    let mut base = drop_base(d, m.ground_scale[1]);
     if !m.gui3d {
         base = mul(
             base,
@@ -660,6 +655,48 @@ fn draw_drop(out: &mut Items, d: &EntityDraw, stack: Stack, m: &ItemModel, level
     }
 }
 
+/// `RenderEntityItem`: the bob and the spin of a dropped item.
+fn drop_base(d: &EntityDraw, ground_scale_y: f32) -> Mat {
+    let bob = ((d.age / 10.0 + d.hover_start).sin()) * 0.1 + 0.1;
+    let spin = (d.age / 20.0 + d.hover_start).to_degrees();
+    chain(&[
+        translate(0.0, bob + 0.25 * ground_scale_y, 0.0),
+        rotate(spin, 1),
+    ])
+}
+
+/// A dropped skull: its `builtin/entity` model is 3D with no ground transform, so each copy takes
+/// the bob, the spin, its jitter, the two `scale(0.5)` and the `translate(-0.5)` of
+/// `RenderItem.renderItem`, then the `translate(-0.5, 0, -0.5)` and `scale(2)` of
+/// `TileEntityItemStackRenderer`. Frames map block units to the world relative to `d.pos`.
+pub(crate) fn dropped_skull(d: &EntityDraw) -> Option<(Stack, Vec<Mat>)> {
+    let s = dropped(d).filter(|s| s.id == super::helmet::SKULL)?;
+    let base = drop_base(d, 1.0);
+    let mut random = JavaRandom::new(187);
+    let frames = (0..copy_count(s.count))
+        .map(|i| {
+            chain(&[
+                base,
+                jitter(&mut random, i),
+                scale(0.25),
+                translate(-0.5, -0.5, -0.5),
+                translate(-0.5, 0.0, -0.5),
+                scale(2.0),
+            ])
+        })
+        .collect();
+    Some((s, frames))
+}
+
+/// The random offset of block copy `i` of a dropped stack; the first copy stays put.
+fn jitter(random: &mut JavaRandom, i: usize) -> Mat {
+    if i == 0 {
+        return ident();
+    }
+    let mut r = || (random.next_float() * 2.0 - 1.0) * 0.15;
+    translate(r(), r(), r())
+}
+
 /// `ItemEntityRenderer.getModelCount`.
 fn copy_count(count: u8) -> usize {
     match count {
@@ -674,12 +711,7 @@ fn copy_count(count: u8) -> usize {
 /// Matrix of copy `i`: blocks jitter at random, sprites stack along z.
 fn copy_matrix(m: &ItemModel, base: &mut Mat, random: &mut JavaRandom, i: usize) -> Mat {
     if m.gui3d {
-        let offset = if i > 0 {
-            let mut r = || (random.next_float() * 2.0 - 1.0) * 0.15;
-            translate(r(), r(), r())
-        } else {
-            ident()
-        };
+        let offset = jitter(random, i);
         return chain(&[*base, offset, scale(0.5), m.ground, scale(0.5)]);
     }
     let placed = chain(&[*base, m.ground, scale(0.5)]);

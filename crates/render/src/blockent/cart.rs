@@ -8,13 +8,13 @@
 use super::{emit_chest, skull_block, Batches, Mat, Skull, Tex};
 use crate::entity::hanging::framed_block_entity;
 use crate::entity::helmet::SKULL;
-use crate::entity::item::held_chest;
+use crate::entity::item::{dropped_skull, held_chest};
 use crate::entity::{vehicle, EntityDraw, Skins};
 use crate::hand;
 use crate::mesh::MeshData;
 
 /// The chest model of every cart in `draws` that carries a chest, ender chest or trapped chest, of
-/// every holder of one, and the chest or skull in every item frame.
+/// every holder of one, the chest or skull in every item frame, and every dropped skull.
 pub fn build_carried_chests(
     draws: &[EntityDraw],
     skins: &Skins,
@@ -36,6 +36,18 @@ pub fn build_carried_chests(
                 emit_chest(&mut out, s.id as u16, false, &m, 0.0);
             }
             out.light_since(mark, light(origin));
+            continue;
+        }
+        if let Some((s, frames)) = dropped_skull(d) {
+            let mark = out.mark();
+            let skull = Skull {
+                kind: s.damage as u8,
+                ..Skull::default()
+            };
+            for frame in &frames {
+                skull_block(&mut out, 1, skull, from_hand(frame, d.pos), skins);
+            }
+            out.light_since(mark, crate::entity::light_level(d, &light, false));
             continue;
         }
         let (id, frame) = if let Some(id) = vehicle::carried_chest(d) {
@@ -169,5 +181,34 @@ mod tests {
         let named = Tex::Named("textures/entity/skeleton/wither_skeleton.png".into());
         assert_eq!(skull[0].0, named);
         assert!(build_carried_chests(&[frame(1, 0)], &skins, light).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+    use crate::entity::{tests::steve, Class};
+
+    /// `RenderEntityItem` hands a dropped skull to `TileEntityItemStackRenderer`: the creeper head
+    /// on its own texture, a quarter block wide (8 px head, `scale(0.25)` then `scale(2)`).
+    #[test]
+    fn a_dropped_skull_draws_its_head() {
+        let mut d = steve();
+        d.class = Class::Object(2);
+        d.stack = Some(crate::entity::item::Stack {
+            id: SKULL,
+            damage: 4,
+            count: 1,
+            glint: false,
+            dye: None,
+        });
+        let out = build_carried_chests(&[d], &Skins::flat(), |_| [1.0, 0.0]);
+        assert_eq!(
+            out[0].0,
+            Tex::Named("textures/entity/creeper/creeper.png".into())
+        );
+        let ys = || out[0].1.vertices.iter().map(|v| v.pos[1]);
+        let h = ys().fold(f32::MIN, f32::max) - ys().fold(f32::MAX, f32::min);
+        assert!((h - 0.25).abs() < 1e-3, "height {h}");
     }
 }

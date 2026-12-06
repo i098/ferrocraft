@@ -69,7 +69,8 @@ impl App {
 }
 
 /// The camera position and yaw in the bed at `pos` with block `state`.
-/// `trySleep` puts the feet at `y + 0.6875`, pushed 0.4 towards the head by the bed `FACING`.
+/// `trySleep` puts the feet at `y + 0.6875`, pushed 0.4 towards the head by the bed `FACING`; gravity
+/// then drops the 0.2 box onto the 0.5625 bed top, as `onLivingUpdate` still moves a sleeping player.
 /// `orientCamera` adds 1 to the 0.2 eye height and moves 0.3 down: the eye is 0.9 over the feet.
 /// Its yaw and pitch rotations cancel, which leaves only `rotate(facing * 90)` about y.
 fn bed_view(pos: [i32; 3], state: u16) -> ([f64; 3], f32) {
@@ -83,7 +84,7 @@ fn bed_view(pos: [i32; 3], state: u16) -> ([f64; 3], f32) {
         _ => (0.5, 0.5),
     };
     let yaw = f32::from(facing.unwrap_or(0)) * 90.0 - 180.0;
-    ([x + dx, y + 0.6875 + 0.9, z + dz], yaw)
+    ([x + dx, y + 0.5625 + 0.9, z + dz], yaw)
 }
 
 #[cfg(test)]
@@ -92,7 +93,7 @@ mod tests {
 
     #[test]
     fn bed_view_lies_towards_the_head_and_looks_to_the_foot() {
-        let eye = 4.0 + 0.6875 + 0.9;
+        let eye = 4.0 + 0.5625 + 0.9;
         // Head part facing south (meta 8 | 0): feet at z + 0.9, looking north (yaw -180).
         assert_eq!(
             bed_view([1, 4, 2], 26 << 4 | 8),

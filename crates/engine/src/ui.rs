@@ -2,7 +2,7 @@
 
 use gui::inventory::icons::Icons;
 use gui::screens::{Canvas, Death, Metrics};
-use gui::screens::{Ctx, Effect, Event, PlayerStats, Screen, Screens, Settings, Texts};
+use gui::screens::{Ctx, Effect, Event, PlayerStats, Screen, Screens, Settings, Texts, Toast};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -23,6 +23,10 @@ pub struct Ui {
     pub hardcore: bool,
     /// `S37PacketStatistics` values of this server session.
     pub stats: PlayerStats,
+    /// `NetHandlerPlayClient.field_147308_k`: an S37 arrived in this server session.
+    pub stats_seen: bool,
+    /// `Minecraft.guiAchievement`.
+    toast: Option<Toast>,
     /// `Session.getPlayerID`.
     pub player_id: String,
     game_dir: PathBuf,
@@ -44,6 +48,8 @@ impl Ui {
             difficulty: None,
             hardcore: false,
             stats: PlayerStats::default(),
+            stats_seen: false,
+            toast: None,
             player_id: String::new(),
             game_dir,
             started: Instant::now(),
@@ -188,12 +194,37 @@ impl Ui {
         (mx, my): (i32, i32),
         icons: Option<&Icons>,
     ) -> Vec<Effect> {
-        self.run_with(m, false, icons, |s, ctx| s.draw(c, mx, my, ctx))
-            .1
+        let mut toast = self.toast.take();
+        let (_, effects) = self.run_with(m, false, icons, |s, ctx| {
+            s.draw(c, mx, my, ctx);
+            // `updateAchievementWindow` runs after the screen, while `thePlayer` exists.
+            if toast
+                .as_ref()
+                .is_some_and(|t| !ctx.in_world || !t.draw(c, ctx))
+            {
+                toast = None;
+            }
+        });
+        self.toast = toast;
+        effects
     }
 
     /// `S37PacketStatistics`: store the values, then tell the open screen.
     pub fn stats_arrived(&mut self, values: &[(String, i32)]) {
+        let now = self.started.elapsed().as_millis() as u64;
+        let first = !self.stats_seen;
+        let toast = Toast::from_stats(
+            &self.stats,
+            values,
+            first,
+            &self.texts,
+            &mut self.settings,
+            now,
+        );
+        if toast.is_some() {
+            self.toast = toast;
+        }
+        self.stats_seen = true;
         for (name, value) in values {
             self.stats.set(name, *value);
         }

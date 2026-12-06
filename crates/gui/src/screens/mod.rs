@@ -24,7 +24,7 @@ mod stats_list;
 mod stats_table;
 mod title;
 
-pub use achievements::{Achievements, PlayerStats};
+pub use achievements::{Achievements, PlayerStats, Toast};
 pub use book::Book;
 pub use connecting::{Connecting, DownloadingTerrain};
 pub use death::Death;

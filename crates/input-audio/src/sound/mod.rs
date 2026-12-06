@@ -27,7 +27,8 @@ fn pan_gains(eye: [f64; 3], look: [f64; 3], src: [f64; 3]) -> [f32; 2] {
     let ambient = std::f64::consts::FRAC_1_SQRT_2;
     let hn = look[0].hypot(look[2]);
     let d = distance(eye, src);
-    if hn < 1e-6 || d <= f64::from(f32::EPSILON) {
+    // `look_vector` keeps a tiny horizontal part at pitch +-90, enough for the yaw.
+    if hn == 0.0 || d <= f64::from(f32::EPSILON) {
         return [ambient as f32; 2];
     }
     let (fx, fz) = (look[0] / hn, look[2] / hn);
@@ -203,7 +204,7 @@ impl Sound {
     }
 
     /// A player already holding `src` at `volume` when the mixer gets it. The mixer reads the
-    /// channel count once when it gets a source: an empty player reports mono, so the first 512
+    /// channel count of a new source for its first span: an empty player reports mono, so the first 512
     /// samples of a stereo source played as mono (a click and high-frequency noise at the start).
     fn start(&self, src: impl Source + Send + 'static, volume: f32) -> Player {
         let (player, out) = Player::new();
@@ -371,6 +372,9 @@ mod tests {
         assert!(l > r);
         let [l, r] = pan_gains([0.0; 3], [0.0, 0.0, 1.0], [0.0, 0.0, 4.0]);
         assert!((l - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6 && l == r);
+        // Behind on the right mirrors to front right: 45 degrees off the right speaker.
+        let [l, r] = pan_gains([0.0; 3], [0.0, 0.0, 1.0], [-4.0, 0.0, -4.0]);
+        assert!((r - 0.75f32.sqrt()).abs() < 1e-6 && (l - 0.5).abs() < 1e-6);
     }
 
     #[test]

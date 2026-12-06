@@ -54,7 +54,7 @@ fn dot(a: V3, b: V3) -> f32 {
 }
 
 /// Two lights of 0.6 over the 0.4 ambient term, for a unit normal in eye space.
-fn brightness(normal: V3) -> f32 {
+pub(crate) fn brightness(normal: V3) -> f32 {
     let lit: f32 = lights().iter().map(|&l| dot(normal, l).max(0.0)).sum();
     (0.4 + 0.6 * lit).min(1.0)
 }
@@ -134,7 +134,8 @@ pub(crate) fn quads(e: &GuiEntity, skins: &Skins, models: &item::Models) -> Vec<
         true,
     );
     for ((_, path), mesh) in &items.sprites {
-        put(mesh, Cow::Owned(path.clone()), Blend::Alpha, true, true);
+        // `item::held` already lit the sprite with the normals vanilla gives it.
+        put(mesh, Cow::Owned(path.clone()), Blend::Alpha, true, false);
     }
     // Vanilla draws the glint with an equal depth test: it shows on opaque texels only. The glint
     // meshes are cut to those texels, see `glint_mask`.

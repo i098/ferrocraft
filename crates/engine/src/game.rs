@@ -244,6 +244,10 @@ pub struct Game {
     pub hurt_timer: u8,
     /// `Entity.hurtResistantTime`: set to 20 by damage statuses 2, 33, 36 and 37; the heart blink needs it.
     pub hurt_resistant: u8,
+    /// `EntityPlayer.playerLocation` while `sleeping`: the bed the player lies in.
+    pub bed: Option<[i32; 3]>,
+    /// `EntityPlayer.sleepTimer`: counts to 100 in bed, then from 100 to 110 after waking.
+    pub sleep_timer: i32,
     /// `EntityLivingBase.deathTime`: ticks since health reached zero, capped at 20.
     pub death_ticks: u8,
     pub food: i32,
@@ -349,6 +353,8 @@ impl Game {
             health_seen: false,
             hurt_timer: 0,
             hurt_resistant: 0,
+            bed: None,
+            sleep_timer: 0,
             death_ticks: 0,
             food: 20,
             saturation: 5.0,
@@ -658,6 +664,7 @@ impl Game {
             self.hurt_resistant,
             self.death_ticks,
         ) = (false, 0, 0, 0);
+        (self.bed, self.sleep_timer) = (None, 0);
         (self.death_message, self.killer_id, self.score) = (None, -1, 0);
         self.effects.clear();
         self.speed = world::effects::Speed::default();
@@ -724,6 +731,16 @@ impl Game {
                 if id == self.entity_id =>
             {
                 self.hurt_timer = HURT_TICKS;
+            }
+            // `handleUseBed` -> `trySleep`.
+            NetEvent::UseBed { entity_id, pos } if entity_id == self.entity_id => {
+                (self.bed, self.sleep_timer) = (Some(pos), 0);
+            }
+            // Animation 2 -> `wakeUpPlayer(false, false, false)`.
+            NetEvent::Entity(EntityEvent::Animation { id, animation: 2 })
+                if id == self.entity_id =>
+            {
+                (self.bed, self.sleep_timer) = (None, 100);
             }
             NetEvent::Entity(EntityEvent::Status {
                 id,
@@ -870,6 +887,12 @@ impl Game {
             0
         } else {
             (self.death_ticks + 1).min(21)
+        };
+        // `EntityPlayer.onUpdate`.
+        self.sleep_timer = match (self.bed, self.sleep_timer) {
+            (Some(_), t) => (t + 1).min(100),
+            (None, t) if t > 0 && t + 1 < 110 => t + 1,
+            _ => 0,
         };
         let store = &self.store;
         let rained_on = raining_at(store, self.weather.strengths().0);

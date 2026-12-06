@@ -127,6 +127,11 @@ pub enum NetEvent {
     GameMode(u8),
     /// S43 Camera: the entity the view follows (spectating a mob, or back to the player).
     Camera(i32),
+    /// S0A UseBed: the entity sleeps in the bed (head part) at the position.
+    UseBed {
+        entity_id: i32,
+        pos: [i32; 3],
+    },
     /// Spawn, move, metadata or destroy of a remote entity.
     Entity(world::entities::EntityEvent),
     /// S42 CombatEvent. Kind `EntityDead` carries the death message of the receiving player.

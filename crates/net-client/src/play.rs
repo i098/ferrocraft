@@ -179,6 +179,10 @@ fn other_events(packet: cb::Packet, dimension: i32) -> io::Result<Vec<NetEvent>>
             pitch: p.pitch,
             flags: p.flags,
         }],
+        cb::Packet::UseBed(b) => vec![NetEvent::UseBed {
+            entity_id: b.entity_id.0,
+            pos: [b.location.x, b.location.y, b.location.z],
+        }],
         cb::Packet::ChatMessage(c) if c.position == 2 => {
             vec![NetEvent::ActionBar(chat::plain_text(&c.json))]
         }

@@ -146,6 +146,8 @@ pub struct InputState {
     look: (f32, f32),
     /// `GuiChat.inputField`.
     chat: Option<TextField>,
+    /// The chat is `GuiSleepMP`: Escape leaves the bed and Enter keeps the field open.
+    sleep_chat: bool,
     /// `chatVisibility != HIDDEN`: the chat and command keys open the chat only then.
     chat_allowed: bool,
     gui_size: (i32, i32),
@@ -194,6 +196,7 @@ impl InputState {
             scroll_px: 0.0,
             look: (0.0, 0.0),
             chat: None,
+            sleep_chat: false,
             chat_allowed: true,
             gui_size: DEFAULT_GUI_SIZE,
             shift_down: false,
@@ -471,6 +474,18 @@ impl InputState {
         let mut field = self.new_chat_field();
         field.set(&initial, &Mono);
         self.chat = Some(field);
+        self.sleep_chat = false;
+    }
+
+    /// `displayGuiScreen(new GuiSleepMP())`: the chat while the player lies in a bed.
+    pub fn open_sleep_chat(&mut self) {
+        self.open_chat(String::new());
+        self.sleep_chat = true;
+    }
+
+    /// `currentScreen instanceof GuiSleepMP`.
+    pub fn sleep_chat_open(&self) -> bool {
+        self.sleep_chat && self.chat.is_some()
     }
 
     /// `GuiChat.initGui`: a 100-unit field at the bottom, no frame, always focused.
@@ -512,6 +527,7 @@ impl InputState {
         self.chat_note = note.or(self.chat_note.take());
         match code {
             KeyCode::Tab => {}
+            KeyCode::Escape if self.sleep_chat => self.actions.push_back(Action::LeaveBed),
             KeyCode::Escape => self.chat = None,
             KeyCode::Enter | KeyCode::NumpadEnter => self.submit_chat(),
             KeyCode::ArrowUp | KeyCode::ArrowDown | KeyCode::PageUp | KeyCode::PageDown => {
@@ -568,11 +584,15 @@ impl InputState {
     fn submit_chat(&mut self) {
         // Vanilla 1.8.9 uses Java `String.trim()`, which strips only chars <= U+0020 (keeps NBSP).
         let line = self.chat.take().map(|f| f.text).unwrap_or_default();
+        // `GuiSleepMP.keyTyped`: sends with `sendChatMessage`, so no history, and clears the field.
+        if self.sleep_chat {
+            self.chat = Some(self.new_chat_field());
+        }
         let line = line.trim_matches(|c| c <= ' ').to_owned();
         if line.is_empty() {
             return;
         }
-        if self.history.last() != Some(&line) {
+        if !self.sleep_chat && self.history.last() != Some(&line) {
             self.history.push(line.clone());
             let extra = self.history.len().saturating_sub(CHAT_HISTORY);
             self.history.drain(..extra);

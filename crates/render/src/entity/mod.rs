@@ -216,6 +216,8 @@ pub struct Look {
     pub wither_invul: i32,
     /// Creeper: metadata byte 17, charged (`getPowered`), which draws `LayerCreeperCharge`.
     pub powered: bool,
+    /// Creeper: `getCreeperFlashIntensity`, which swells the model and blinks it white.
+    pub creeper_flash: f32,
     /// Leashed mobs: the holder the rope runs to.
     pub leash: Option<leash::Holder>,
     /// Horses: type, coat, armor and the animation of the frame; see [`horse::HorseLook`].
@@ -282,6 +284,7 @@ impl Default for Look {
             invulnerable: false,
             wither_invul: 0,
             powered: false,
+            creeper_flash: 0.0,
             leash: None,
             horse: horse::HorseLook::default(),
             guardian_spikes: 0.0,
@@ -1229,15 +1232,7 @@ pub(crate) fn light_level(
     } else {
         level[1]
     };
-    [
-        level[0],
-        block
-            + if flash && hurt_flash(d) {
-                HURT_FLAG
-            } else {
-                0.0
-            },
-    ]
+    [level[0], block + if flash { overlay_flag(d) } else { 0.0 }]
 }
 
 /// Added to the block light of every vertex of a flashing entity; `fs_world` strips it and mixes
@@ -1247,6 +1242,30 @@ pub const HURT_FLAG: f32 = 2.0;
 /// `RenderLivingBase.setBrightness` runs for `hurtTime > 0 || deathTime > 0`.
 fn hurt_flash(d: &EntityDraw) -> bool {
     d.hurt || d.death_time > 0.0
+}
+
+/// Block light flag of the creeper's white `getColorMultiplier`: `WHITE_FLAG + 2 * alpha byte`
+/// is added to the block light (`0..=1`), and `fs_world` splits the two again.
+pub const WHITE_FLAG: f32 = 4.0;
+
+/// The overlay of `setBrightness`: the hurt red first, else the blinking white of a swelling creeper.
+fn overlay_flag(d: &EntityDraw) -> f32 {
+    if hurt_flash(d) {
+        return HURT_FLAG;
+    }
+    let f = d.look.creeper_flash;
+    // `RenderCreeper.getColorMultiplier`: no overlay while `(int) (f * 10)` is even (f = 0 included).
+    if d.class != Class::Mob(CREEPER) || (f * 10.0) as i32 % 2 == 0 {
+        return 0.0;
+    }
+    WHITE_FLAG + 2.0 * ((f * 0.2 * 255.0) as i32).clamp(0, 255) as f32
+}
+
+/// `RenderCreeper.preRenderCallback`: the swell of flash intensity `f`, horizontal and vertical.
+fn creeper_scale(f: f32) -> [f32; 2] {
+    let wobble = 1.0 + (f * 100.0).sin() * f * 0.01;
+    let f = f.clamp(0.0, 1.0).powi(4);
+    [(1.0 + f * 0.4) * wobble, (1.0 + f * 0.1) / wobble]
 }
 
 /// Model-space to world-space transform of one entity: yaw, death tilt, sneak drop and bob.
@@ -1284,6 +1303,9 @@ fn sneak_drop(d: &EntityDraw) -> f32 {
 fn model_scale(d: &EntityDraw) -> [f32; 2] {
     if let Class::Mob(mobs2::SLIME | mobs2::MAGMA_CUBE) = d.class {
         return mobs2::cube_scale(d);
+    }
+    if d.class == Class::Mob(CREEPER) {
+        return creeper_scale(d.look.creeper_flash);
     }
     let s = match d.class {
         Class::Player { .. } => 0.9375,
@@ -2773,6 +2795,24 @@ pub(crate) mod tests {
         m[2][3] = -1.0;
         m[3][3] = 0.0;
         m
+    }
+
+    #[test]
+    fn a_swelling_creeper_grows_and_blinks_white_like_vanilla() {
+        let mut d = EntityDraw {
+            class: Class::Mob(CREEPER),
+            ..steve()
+        };
+        assert_eq!(model_scale(&d), [1.0, 1.0]);
+        assert_eq!(overlay_flag(&d), 0.0);
+        // f = 15/28: (int) (f * 10) = 5 is odd, alpha (int) (f * 51) = 27.
+        d.look.creeper_flash = 15.0 / 28.0;
+        assert_eq!(overlay_flag(&d), WHITE_FLAG + 54.0);
+        // f = 30/28: even (10), no overlay; the swell is (1.4, 1.1) times the wobble.
+        d.look.creeper_flash = 30.0 / 28.0;
+        assert_eq!(overlay_flag(&d), 0.0);
+        let w = 1.0 + (d.look.creeper_flash * 100.0).sin() * d.look.creeper_flash * 0.01;
+        assert_eq!(model_scale(&d), [1.4 * w, 1.1 / w]);
     }
 
     #[test]

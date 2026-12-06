@@ -1958,6 +1958,7 @@ fn entity_draw(
             horse: horse_look(e, p),
             wither_invul: e.meta.wither_invul.unwrap_or(0),
             powered: e.meta.powered == Some(1),
+            creeper_flash: e.anim.creeper_flash(p),
             carried: e.meta.carried.map_or(0, carried_block),
             screaming: e.meta.screaming.unwrap_or(0) != 0,
             ..Look::default()

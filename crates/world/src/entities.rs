@@ -161,6 +161,9 @@ pub struct SizeMeta {
     pub wither_invul: Option<i32>,
     /// Creeper: metadata byte 17, 1 while charged (`getPowered`).
     pub powered: Option<u8>,
+    /// Creeper: metadata byte 16, `getCreeperState` (-1 idle, 1 swelling), and byte 18, `hasIgnited`.
+    pub creeper_state: Option<u8>,
+    pub ignited: Option<u8>,
     /// Enderman: metadata short 16, the carried block state id `id | meta << 12` (`getHeldBlockState`).
     pub carried: Option<i16>,
     /// Enderman: metadata byte 18, `isScreaming`.
@@ -192,6 +195,8 @@ impl SizeMeta {
         self.begging = new.begging.or(self.begging);
         self.wither_invul = new.wither_invul.or(self.wither_invul);
         self.powered = new.powered.or(self.powered);
+        self.creeper_state = new.creeper_state.or(self.creeper_state);
+        self.ignited = new.ignited.or(self.ignited);
         self.carried = new.carried.or(self.carried);
         self.screaming = new.screaming.or(self.screaming);
     }
@@ -408,6 +413,7 @@ const WITHER: u8 = 64;
 const WITHER_HEALTH: f32 = 300.0;
 /// Mob id of the ender dragon, whose body follows its own ring buffer.
 const DRAGON: u8 = 63;
+const CREEPER: u8 = 50;
 
 fn angle(raw: i8) -> f32 {
     f32::from(raw) * 360.0 / 256.0
@@ -817,6 +823,14 @@ impl Entity {
             self.death_time += 1;
         }
         self.sheep_timer = (self.sheep_timer - 1).max(0);
+        if self.kind == Kind::Mob(CREEPER) && self.death_time == 0 {
+            let state = if self.meta.ignited.unwrap_or(0) != 0 {
+                1
+            } else {
+                i32::from(self.meta.creeper_state.unwrap_or(0xFF) as i8)
+            };
+            self.anim.tick_creeper(state);
+        }
         self.anim.begging = self.meta.begging == Some(1);
         self.anim.tick();
         self.anim.horse.tick(self.meta.horse_flags.unwrap_or(0));

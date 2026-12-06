@@ -125,7 +125,7 @@ impl ModHost {
         if s.phase != Phase::Live {
             return None;
         }
-        if s.stalled {
+        if s.frame_stalled {
             return s.last.anchor.clone();
         }
         s.anchor.request = Some(request);
@@ -140,8 +140,8 @@ impl ModHost {
             .unwrap();
         s.anchor.request = None;
         let Some(answer) = s.anchor.answer.take() else {
-            s.stalled = s.phase == Phase::Live;
-            return s.last.anchor.clone().filter(|_| s.stalled);
+            s.frame_stalled = s.phase == Phase::Live;
+            return s.last.anchor.clone().filter(|_| s.frame_stalled);
         };
         s.last.anchor = Some(answer.clone());
         Some(answer)

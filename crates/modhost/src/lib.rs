@@ -114,9 +114,12 @@ struct Shared {
     probe_gate: probe::Gate,
     /// World and entity events for the next frame, oldest first.
     events: Vec<events::Event>,
-    /// A player tick, a world values request or a chat line got no answer in time: no more are asked until the pump has finished the round trip it is in,
+    /// A player tick or a chat line got no answer in time: no more are asked until the pump has finished the round trip it is in,
     /// and the late answer is dropped.
     stalled: bool,
+    /// A per-frame request got no answer in `FRAME_WAIT`: frames use `last` until the pump has finished the round trip it is in.
+    /// Kept apart from `stalled` so that a slow frame does not skip the mods' chat filters or player tick.
+    frame_stalled: bool,
     /// `ClientBrandRetriever.getClientModName()` from the hello; `None` until the JVM connected.
     brand: Option<String>,
     /// The vanilla methods that a mod changed, from the hello; empty until the JVM connected.
@@ -399,6 +402,7 @@ impl ModHost {
                     probe_gate: probe::Gate::default(),
                     events: Vec::new(),
                     stalled: false,
+                    frame_stalled: false,
                     brand: None,
                     hooks: hooks::Hooks::default(),
                     hud: hud::Owned::default(),
@@ -677,7 +681,7 @@ impl ModHost {
         if s.phase != Phase::Live {
             return None;
         }
-        if s.stalled {
+        if s.frame_stalled {
             return s.last.world;
         }
         s.world = Some(state);
@@ -695,13 +699,14 @@ impl ModHost {
             Some(answer) => {
                 s.last.world = Some(Overrides {
                     look: None,
+                    camera: None,
                     ..answer
                 });
                 Some(answer)
             }
             None => {
-                s.stalled = s.phase == Phase::Live;
-                s.last.world.filter(|_| s.stalled)
+                s.frame_stalled = s.phase == Phase::Live;
+                s.last.world.filter(|_| s.frame_stalled)
             }
         }
     }
@@ -715,13 +720,19 @@ impl ModHost {
         if s.phase != Phase::Live {
             return None;
         }
-        if s.stalled {
+        let Shared {
+            probe_gate,
+            hooks,
+            last,
+            ..
+        } = &mut *s;
+        let Some(request) = probe_gate.request(hooks, frame) else {
+            last.probe = None;
+            return None;
+        };
+        if s.frame_stalled {
             return s.last.probe.clone();
         }
-        let Shared {
-            probe_gate, hooks, ..
-        } = &mut *s;
-        let request = probe_gate.request(hooks, frame)?;
         s.probe = Some(request);
         s.probe_answer = None;
         self.link.view.notify_one();
@@ -734,8 +745,8 @@ impl ModHost {
             .unwrap();
         s.probe = None;
         let Some(answer) = s.probe_answer.take() else {
-            s.stalled = s.phase == Phase::Live;
-            return s.last.probe.clone().filter(|_| s.stalled);
+            s.frame_stalled = s.phase == Phase::Live;
+            return s.last.probe.clone().filter(|_| s.frame_stalled);
         };
         if let Some(listening) = answer.listening {
             s.probe_gate.learn(listening);
@@ -1060,6 +1071,7 @@ fn apply_frame(s: &mut Shared, screen: bool, cmds: Vec<DrawCmd>) {
     }
     s.screen = screen;
     s.stalled = false;
+    s.frame_stalled = false;
 }
 
 /// Sends one request and records the JVM's answer; a stalled client keeps the answer out.
@@ -1077,6 +1089,7 @@ fn round_trip<T>(
         set(&mut s, answer);
     }
     s.stalled = false;
+    s.frame_stalled = false;
     link.answered.notify_all();
     Ok(())
 }
@@ -1541,6 +1554,7 @@ while [ ! -f "$stage/exit" ]; do sleep 0.02; done
                 chat_taken: false,
                 events: Vec::new(),
                 stalled: false,
+                frame_stalled: false,
                 last: Last::default(),
                 brand: None,
                 hooks: hooks::Hooks::default(),

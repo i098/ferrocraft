@@ -809,44 +809,68 @@ impl App {
 
     /// Prints a received chat line, through the mod host when one is live; a mod that cancels it
     /// stops the line.
-    fn print_chat(&mut self, mut runs: Vec<ferrocraft_net_client::Styled>) {
-        if let Some(mods) = &self.mods {
-            match mods.chat(
-                ferrocraft_modhost::ChatKind::Chat,
-                &ferrocraft_net_client::formatted_text(&runs),
-            ) {
-                ferrocraft_modhost::ChatVerdict::Keep => {}
-                ferrocraft_modhost::ChatVerdict::Cancel
-                | ferrocraft_modhost::ChatVerdict::Taken => return,
-                ferrocraft_modhost::ChatVerdict::Replace(text) => {
+    fn print_chat(&mut self, runs: Vec<ferrocraft_net_client::Styled>) {
+        self.chat_held
+            .push_back((ferrocraft_modhost::ChatKind::Chat, runs));
+        self.flush_chat();
+    }
+
+    /// Posts the queued chat lines and chat input changes to the mod host in order, and prints each line when its
+    /// verdict is in. A line that the JVM has not answered yet holds the lines after it, so the frame does not wait.
+    pub(super) fn flush_chat(&mut self) {
+        use ferrocraft_modhost::{ChatKind, ChatVerdict};
+        while let Some((kind, runs)) = self.chat_held.front() {
+            let verdict = match &self.mods {
+                None => ChatVerdict::Keep,
+                Some(mods) if self.chat_asked => match mods.chat_held() {
+                    Some(v) => v,
+                    None => return,
+                },
+                Some(mods) => {
+                    match mods.chat(*kind, &ferrocraft_net_client::formatted_text(runs)) {
+                        Some(v) => v,
+                        None => {
+                            self.chat_asked = true;
+                            return;
+                        }
+                    }
+                }
+            };
+            self.chat_asked = false;
+            let Some((ChatKind::Chat, mut runs)) = self.chat_held.pop_front() else {
+                continue;
+            };
+            match verdict {
+                ChatVerdict::Keep => {}
+                ChatVerdict::Cancel | ChatVerdict::Taken => continue,
+                ChatVerdict::Replace(text) => {
                     runs = vec![ferrocraft_net_client::Styled {
                         text,
                         ..Default::default()
                     }];
                 }
             }
+            let m = gui::Metrics(self.renderer.as_ref().and_then(Renderer::font));
+            let open = self.input.chat_input().is_some();
+            self.hud
+                .chat
+                .print(runs, 0, self.hud.update_counter, open, m);
         }
-        let m = gui::Metrics(self.renderer.as_ref().and_then(Renderer::font));
-        let open = self.input.chat_input().is_some();
-        self.hud
-            .chat
-            .print(runs, 0, self.hud.update_counter, open, m);
     }
 
     /// Tells the mod host that the chat input opened or closed, so a mod's `GuiNewChat` draws the open chat. A no-op
     /// while the state is the same as the last tick; the reply does not matter.
     pub(super) fn mod_chat_state(&mut self, open: bool) {
-        if open == self.chat_open {
+        if open == self.chat_open || self.mods.is_none() {
             return;
         }
-        if let Some(mods) = &self.mods {
-            let kind = if open {
-                ferrocraft_modhost::ChatKind::InputOpen
-            } else {
-                ferrocraft_modhost::ChatKind::InputClosed
-            };
-            mods.chat(kind, "");
-        }
+        let kind = if open {
+            ferrocraft_modhost::ChatKind::InputOpen
+        } else {
+            ferrocraft_modhost::ChatKind::InputClosed
+        };
+        self.chat_held.push_back((kind, Vec::new()));
+        self.flush_chat();
     }
 
     /// Client half of `DoorBlock`, `TrapdoorBlock` and `FenceGateBlock` `onUse`: toggle the block

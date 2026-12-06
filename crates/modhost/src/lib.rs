@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::keyboard::PhysicalKey;
@@ -108,17 +108,19 @@ struct Shared {
     chat_answer: Option<ChatVerdict>,
     /// The last chat reply said Java keeps the chat: a timed-out line may already be on its screen.
     chat_taken: bool,
+    /// When the held chat line was sent: it got no verdict in `FRAME_WAIT`, and `chat_held` gives one later.
+    chat_since: Option<Instant>,
     /// A render probe the game thread waits on, and the JVM's answer.
     probe: Option<probe::Request>,
     probe_answer: Option<probe::Answer>,
     probe_gate: probe::Gate,
     /// World and entity events for the next frame, oldest first.
     events: Vec<events::Event>,
-    /// A player tick or a chat line got no answer in time: no more are asked until the pump has finished the round trip it is in,
+    /// A held chat line got no answer in `CHAT_WAIT`: no more are asked until the pump has finished the round trip it is in,
     /// and the late answer is dropped.
     stalled: bool,
-    /// A per-frame request got no answer in `FRAME_WAIT`: frames use `last` until the pump has finished the round trip it is in.
-    /// Kept apart from `stalled` so that a slow frame does not skip the mods' chat filters or player tick.
+    /// A player tick or a per-frame request got no answer in `FRAME_WAIT`: they use `last` until the pump has finished
+    /// the round trip it is in.
     frame_stalled: bool,
     /// `ClientBrandRetriever.getClientModName()` from the hello; `None` until the JVM connected.
     brand: Option<String>,
@@ -134,24 +136,26 @@ struct Link {
     answered: Condvar,
 }
 
-/// How long the game tick waits for the JVM's answer to a player tick.
-const PLAYER_TICK_WAIT: Duration = Duration::from_millis(100);
-
-/// How long a frame waits for the JVM's answer to a per-frame request. A JVM garbage collection can take
-/// 30 to 110 ms; a frame that waited that long showed as a hitch. Tests keep the long wait: a loaded test
-/// machine can take longer than a frame to schedule the stand-in JVM thread.
+/// How long a frame or a game tick waits for the JVM's answer. A JVM garbage collection can take 30 to 170 ms;
+/// a frame that waited that long showed as a hitch. Tests keep a long wait: a loaded test machine can take longer
+/// than a frame to schedule the stand-in JVM thread.
 const FRAME_WAIT: Duration = if cfg!(test) {
-    PLAYER_TICK_WAIT
+    Duration::from_millis(100)
 } else {
     Duration::from_millis(4)
 };
 
-/// The last answers of the per-frame requests. `look` is not kept: it applies one frame's mouse movement.
+/// How long a held chat line waits for the JVM's verdict before it prints as if no mod saw it. The first chat event
+/// of a session takes about 100 ms in the JVM.
+const CHAT_WAIT: Duration = Duration::from_secs(1);
+
+/// The last answers of the per-frame requests and the player tick. `look` is not kept: it applies one frame's mouse movement.
 #[derive(Default)]
 struct Last {
     world: Option<Overrides>,
     probe: Option<probe::Reply>,
     anchor: Option<anchor::World>,
+    player: Option<PlayerInput>,
 }
 
 fn prefixed(prefix: &str, path: &Path) -> OsString {
@@ -397,6 +401,7 @@ impl ModHost {
                     chat: None,
                     chat_answer: None,
                     chat_taken: false,
+                    chat_since: None,
                     probe: None,
                     probe_answer: None,
                     probe_gate: probe::Gate::default(),
@@ -650,12 +655,15 @@ impl ModHost {
     }
 
     /// One tick of the stand-in `EntityPlayerSP.onLivingUpdate` in the JVM, which the mods hook, and the sprint
-    /// and sneak it leaves. `None` while the JVM is not live, or when it does not answer in time: the engine then
-    /// uses its own input.
+    /// and sneak it leaves. `None` while the JVM is not live: the engine then uses its own input. When the JVM does
+    /// not answer in `FRAME_WAIT`, the tick gets the last answer, and a late answer stalls like one of `overrides`.
     pub fn player_tick(&self, state: PlayerState) -> Option<PlayerInput> {
         let mut s = self.link.state.lock().unwrap();
-        if s.phase != Phase::Live || s.stalled {
+        if s.phase != Phase::Live {
             return None;
+        }
+        if s.frame_stalled {
+            return s.last.player;
         }
         s.player = Some(state);
         s.answer = None;
@@ -663,14 +671,21 @@ impl ModHost {
         let (mut s, _) = self
             .link
             .answered
-            .wait_timeout_while(s, PLAYER_TICK_WAIT, |s| {
+            .wait_timeout_while(s, FRAME_WAIT, |s| {
                 s.answer.is_none() && s.phase == Phase::Live
             })
             .unwrap();
         s.player = None;
-        let answer = s.answer.take();
-        s.stalled = answer.is_none() && s.phase == Phase::Live;
-        answer
+        match s.answer.take() {
+            Some(answer) => {
+                s.last.player = Some(answer);
+                Some(answer)
+            }
+            None => {
+                s.frame_stalled = s.phase == Phase::Live;
+                s.last.player.filter(|_| s.frame_stalled)
+            }
+        }
     }
 
     /// The world values the mods change (time, weather, camera, FOV, night vision) and what their look hook does to
@@ -756,11 +771,12 @@ impl ModHost {
     }
 
     /// Post a received chat line, with `§` format codes, to the mods' `ClientChatReceivedEvent` and return what
-    /// they did with it. `Keep` while the JVM is not live or does not answer in time.
-    pub fn chat(&self, kind: ChatKind, text: &str) -> ChatVerdict {
+    /// they did with it. `Keep` while the JVM is not live. `None` when the JVM does not answer in `FRAME_WAIT`: the
+    /// line is held, and `chat_held` gives its verdict. No other line may be posted while one is held.
+    pub fn chat(&self, kind: ChatKind, text: &str) -> Option<ChatVerdict> {
         let mut s = self.link.state.lock().unwrap();
         if s.phase != Phase::Live || s.stalled || s.chat.is_some() || text.len() > chat::MAX_TEXT {
-            return ChatVerdict::Keep;
+            return Some(ChatVerdict::Keep);
         }
         s.chat = Some((kind, text.to_owned()));
         s.chat_answer = None;
@@ -768,23 +784,22 @@ impl ModHost {
         let (mut s, _) = self
             .link
             .answered
-            .wait_timeout_while(s, PLAYER_TICK_WAIT, |s| {
+            .wait_timeout_while(s, FRAME_WAIT, |s| {
                 s.chat_answer.is_none() && s.phase == Phase::Live
             })
             .unwrap();
-        // Sent but unanswered while Java keeps the chat: it may still print the line, so Rust must not.
-        let sent = s.chat.is_none();
-        s.chat = None;
-        let answer = s.chat_answer.take();
-        s.stalled = answer.is_none() && s.phase == Phase::Live;
-        match answer {
-            Some(a) => {
-                s.chat_taken = a == ChatVerdict::Taken;
-                a
-            }
-            None if sent && s.chat_taken && s.phase == Phase::Live => ChatVerdict::Cancel,
-            None => ChatVerdict::Keep,
+        let verdict = decide_chat(&mut s, false);
+        if verdict.is_none() {
+            s.chat_since = Some(Instant::now());
         }
+        verdict
+    }
+
+    /// The verdict of the held chat line: `None` while the JVM may still answer it, `Keep` after `CHAT_WAIT`.
+    pub fn chat_held(&self) -> Option<ChatVerdict> {
+        let mut s = self.link.state.lock().unwrap();
+        let give_up = s.chat_since.is_none_or(|t| t.elapsed() >= CHAT_WAIT);
+        decide_chat(&mut s, give_up)
     }
 
     /// The brand the hosted `ClientBrandRetriever.getClientModName()` returned (`fml,forge`), once the JVM is
@@ -1072,6 +1087,28 @@ fn apply_frame(s: &mut Shared, screen: bool, cmds: Vec<DrawCmd>) {
     s.screen = screen;
     s.stalled = false;
     s.frame_stalled = false;
+}
+
+/// Ends the posted chat line with the JVM's verdict, or, when `give_up` or the JVM is gone, with the verdict of a line
+/// no mod saw. `None` while the line waits for its answer.
+fn decide_chat(s: &mut Shared, give_up: bool) -> Option<ChatVerdict> {
+    let answer = s.chat_answer.take();
+    if answer.is_none() && s.phase == Phase::Live && !give_up {
+        return None;
+    }
+    let sent = s.chat.is_none();
+    s.chat = None;
+    s.chat_since = None;
+    s.stalled = answer.is_none() && s.phase == Phase::Live;
+    Some(match answer {
+        Some(a) => {
+            s.chat_taken = a == ChatVerdict::Taken;
+            a
+        }
+        // Sent but unanswered while Java keeps the chat: it may still print the line, so Rust must not.
+        None if sent && s.chat_taken && s.phase == Phase::Live => ChatVerdict::Cancel,
+        None => ChatVerdict::Keep,
+    })
 }
 
 /// Sends one request and records the JVM's answer; a stalled client keeps the answer out.
@@ -1552,6 +1589,7 @@ while [ ! -f "$stage/exit" ]; do sleep 0.02; done
                 chat: None,
                 chat_answer: None,
                 chat_taken: false,
+                chat_since: None,
                 events: Vec::new(),
                 stalled: false,
                 frame_stalled: false,
@@ -1697,14 +1735,15 @@ while [ ! -f "$stage/exit" ]; do sleep 0.02; done
             stream.write_all(&[1]).unwrap();
             sender.join().unwrap()
         });
-        assert_eq!(verdict, ChatVerdict::Cancel);
+        assert_eq!(verdict, Some(ChatVerdict::Cancel));
 
         host.stop();
         worker.join().unwrap();
-        assert_eq!(host.chat(ChatKind::Chat, "x"), ChatVerdict::Keep);
+        assert_eq!(host.chat(ChatKind::Chat, "x"), Some(ChatVerdict::Keep));
     }
 
-    fn chat_after_replies(replies: &[u8]) -> ChatVerdict {
+    /// The verdict of a chat line that the JVM answers with `late` after `FRAME_WAIT`, or never.
+    fn chat_after_replies(replies: &[u8], late: Option<u8>) -> ChatVerdict {
         let (l, port) = listener();
         let link = link();
         let child = Arc::new(Mutex::new(Command::new("sleep").arg("10").spawn().unwrap()));
@@ -1728,27 +1767,44 @@ while [ ! -f "$stage/exit" ]; do sleep 0.02; done
                 sender.join().unwrap();
             });
         }
-        let verdict = thread::scope(|scope| {
+        let held = thread::scope(|scope| {
             let sender = scope.spawn(|| host.chat(ChatKind::Chat, "late"));
             let mut request = [0; 10];
             stream.read_exact(&mut request).unwrap();
-            sender.join().unwrap() // Java never answers
+            sender.join().unwrap()
+        });
+        assert_eq!(
+            held, None,
+            "a line the JVM did not answer in FRAME_WAIT is held"
+        );
+        if let Some(r) = late {
+            stream.write_all(&[r]).unwrap();
+        }
+        let mut verdict = None;
+        wait_until("the held verdict", || {
+            verdict = host.chat_held();
+            verdict.is_some()
         });
         drop(stream);
         host.stop();
         worker.join().unwrap();
-        verdict
+        verdict.unwrap()
+    }
+
+    #[test]
+    fn a_held_chat_line_gets_the_late_verdict() {
+        assert_eq!(chat_after_replies(&[], Some(1)), ChatVerdict::Cancel);
     }
 
     #[test]
     fn a_timed_out_chat_line_is_kept_unless_java_keeps_the_chat() {
-        assert_eq!(chat_after_replies(&[]), ChatVerdict::Keep);
-        assert_eq!(chat_after_replies(&[3, 0]), ChatVerdict::Keep);
+        assert_eq!(chat_after_replies(&[], None), ChatVerdict::Keep);
+        assert_eq!(chat_after_replies(&[3, 0], None), ChatVerdict::Keep);
     }
 
     #[test]
     fn a_timed_out_chat_line_is_not_printed_twice_when_java_keeps_the_chat() {
-        assert_eq!(chat_after_replies(&[3]), ChatVerdict::Cancel);
+        assert_eq!(chat_after_replies(&[3], None), ChatVerdict::Cancel);
     }
 
     #[test]
@@ -1771,7 +1827,7 @@ while [ ! -f "$stage/exit" ]; do sleep 0.02; done
         // Chat.java throws above 64 KiB, which would end the host: a server line this long must never be sent.
         let big = "§".repeat(33_000);
         assert!(big.len() > 1 << 16);
-        assert_eq!(host.chat(ChatKind::Chat, &big), ChatVerdict::Keep);
+        assert_eq!(host.chat(ChatKind::Chat, &big), Some(ChatVerdict::Keep));
 
         let verdict = thread::scope(|scope| {
             let sender = scope.spawn(|| host.chat(ChatKind::Chat, "ok"));
@@ -1781,14 +1837,14 @@ while [ ! -f "$stage/exit" ]; do sleep 0.02; done
             stream.write_all(&[1]).unwrap();
             sender.join().unwrap()
         });
-        assert_eq!(verdict, ChatVerdict::Cancel);
+        assert_eq!(verdict, Some(ChatVerdict::Cancel));
 
         host.stop();
         worker.join().unwrap();
     }
 
     #[test]
-    fn a_player_tick_without_an_answer_stalls_until_the_late_answer_and_that_answer_is_dropped() {
+    fn a_player_tick_without_an_answer_reuses_the_last_answer_until_the_late_answer() {
         let (l, port) = listener();
         let link = link();
         let child = Arc::new(Mutex::new(Command::new("sleep").arg("10").spawn().unwrap()));
@@ -1805,28 +1861,39 @@ while [ ! -f "$stage/exit" ]; do sleep 0.02; done
         wait_until("live", || link.state.lock().unwrap().phase == Phase::Live);
         let state = PlayerState::default();
 
-        assert_eq!(host.player_tick(state), None);
+        let sprint = Some(PlayerInput {
+            sprinting: true,
+            sneaking: false,
+        });
+        let mut request = [0; 8];
+        let answered = |stream: &mut TcpStream, reply: [u8; 2]| {
+            thread::scope(|scope| {
+                let ticker = scope.spawn(|| host.player_tick(state));
+                let mut request = [0; 8];
+                stream.read_exact(&mut request).unwrap();
+                assert_eq!(request[0], b'P');
+                stream.write_all(&reply).unwrap();
+                ticker.join().unwrap()
+            })
+        };
+        assert_eq!(answered(&mut stream, [1, 0]), sprint);
+
+        assert_eq!(host.player_tick(state), sprint);
         let start = Instant::now();
-        assert_eq!(host.player_tick(state), None);
+        assert_eq!(host.player_tick(state), sprint);
         assert!(
-            start.elapsed() < PLAYER_TICK_WAIT / 2,
+            start.elapsed() < FRAME_WAIT / 2,
             "a stalled tick must not wait"
         );
-        let mut request = [0; 8];
         stream.read_exact(&mut request).unwrap();
         assert_eq!(request[0], b'P');
 
-        stream.write_all(&[1, 0]).unwrap();
-        wait_until("the late answer", || !link.state.lock().unwrap().stalled);
-        let answer = thread::scope(|scope| {
-            let ticker = scope.spawn(|| host.player_tick(state));
-            stream.read_exact(&mut request).unwrap();
-            assert_eq!(request[0], b'P');
-            stream.write_all(&[0, 1]).unwrap();
-            ticker.join().unwrap()
+        stream.write_all(&[0, 0]).unwrap();
+        wait_until("the late answer", || {
+            !link.state.lock().unwrap().frame_stalled
         });
         assert_eq!(
-            answer,
+            answered(&mut stream, [0, 1]),
             Some(PlayerInput {
                 sprinting: false,
                 sneaking: true

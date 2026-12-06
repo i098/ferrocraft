@@ -99,6 +99,8 @@ struct Shared {
     /// A world values request the game thread waits on, and the JVM's answer.
     world: Option<WorldState>,
     world_answer: Option<Overrides>,
+    /// The last answer of each per-frame request; a frame that does not get its answer in `FRAME_WAIT` uses it.
+    last: Last,
     /// A world draws request and the JVM's answer, see `anchor.rs`.
     anchor: anchor::Slot,
     /// A chat line the receiving thread waits on, and the JVM's verdict.
@@ -131,6 +133,23 @@ struct Link {
 
 /// How long the game tick waits for the JVM's answer to a player tick.
 const PLAYER_TICK_WAIT: Duration = Duration::from_millis(100);
+
+/// How long a frame waits for the JVM's answer to a per-frame request. A JVM garbage collection can take
+/// 30 to 110 ms; a frame that waited that long showed as a hitch. Tests keep the long wait: a loaded test
+/// machine can take longer than a frame to schedule the stand-in JVM thread.
+const FRAME_WAIT: Duration = if cfg!(test) {
+    PLAYER_TICK_WAIT
+} else {
+    Duration::from_millis(4)
+};
+
+/// The last answers of the per-frame requests. `look` is not kept: it applies one frame's mouse movement.
+#[derive(Default)]
+struct Last {
+    world: Option<Overrides>,
+    probe: Option<probe::Reply>,
+    anchor: Option<anchor::World>,
+}
 
 fn prefixed(prefix: &str, path: &Path) -> OsString {
     let mut arg = OsString::from(prefix);
@@ -370,6 +389,7 @@ impl ModHost {
                     answer: None,
                     world: None,
                     world_answer: None,
+                    last: Last::default(),
                     anchor: anchor::Slot::default(),
                     chat: None,
                     chat_answer: None,
@@ -650,12 +670,15 @@ impl ModHost {
     }
 
     /// The world values the mods change (time, weather, camera, FOV, night vision) and what their look hook does to
-    /// the player, once per frame. `None` while the JVM is not live or when it does not answer in time: the engine
-    /// then uses the vanilla values. A late answer stalls like one of `player_tick`.
+    /// the player, once per frame. `None` while the JVM is not live. When the JVM does not answer in `FRAME_WAIT`,
+    /// the frame gets the last answer without its look change, and a late answer stalls like one of `player_tick`.
     pub fn overrides(&self, state: WorldState) -> Option<Overrides> {
         let mut s = self.link.state.lock().unwrap();
-        if s.phase != Phase::Live || s.stalled {
+        if s.phase != Phase::Live {
             return None;
+        }
+        if s.stalled {
+            return s.last.world;
         }
         s.world = Some(state);
         s.world_answer = None;
@@ -663,23 +686,37 @@ impl ModHost {
         let (mut s, _) = self
             .link
             .answered
-            .wait_timeout_while(s, PLAYER_TICK_WAIT, |s| {
+            .wait_timeout_while(s, FRAME_WAIT, |s| {
                 s.world_answer.is_none() && s.phase == Phase::Live
             })
             .unwrap();
         s.world = None;
-        let answer = s.world_answer.take();
-        s.stalled = answer.is_none() && s.phase == Phase::Live;
-        answer
+        match s.world_answer.take() {
+            Some(answer) => {
+                s.last.world = Some(Overrides {
+                    look: None,
+                    ..answer
+                });
+                Some(answer)
+            }
+            None => {
+                s.stalled = s.phase == Phase::Live;
+                s.last.world.filter(|_| s.stalled)
+            }
+        }
     }
 
     /// The render probes of one frame (`probe.rs`): the hurt tint, the item glint color and the entities that a render
-    /// handler cancelled. `None` while the JVM is not live, when no mod changed what the frame draws, or when the JVM does not
-    /// answer in time: the renderer then uses the vanilla values. A late answer stalls like one of `player_tick`.
+    /// handler cancelled. `None` while the JVM is not live or when no mod changed what the frame draws: the renderer
+    /// then uses the vanilla values. When the JVM does not answer in `FRAME_WAIT`, the frame gets the last reply, and
+    /// a late answer stalls like one of `player_tick`.
     pub fn probe(&self, frame: &probe::Frame) -> Option<probe::Reply> {
         let mut s = self.link.state.lock().unwrap();
-        if s.phase != Phase::Live || s.stalled {
+        if s.phase != Phase::Live {
             return None;
+        }
+        if s.stalled {
+            return s.last.probe.clone();
         }
         let Shared {
             probe_gate, hooks, ..
@@ -691,17 +728,20 @@ impl ModHost {
         let (mut s, _) = self
             .link
             .answered
-            .wait_timeout_while(s, PLAYER_TICK_WAIT, |s| {
+            .wait_timeout_while(s, FRAME_WAIT, |s| {
                 s.probe_answer.is_none() && s.phase == Phase::Live
             })
             .unwrap();
         s.probe = None;
-        let answer = s.probe_answer.take();
-        s.stalled = answer.is_none() && s.phase == Phase::Live;
-        if let Some(listening) = answer.as_ref().and_then(|a| a.listening) {
+        let Some(answer) = s.probe_answer.take() else {
+            s.stalled = s.phase == Phase::Live;
+            return s.last.probe.clone().filter(|_| s.stalled);
+        };
+        if let Some(listening) = answer.listening {
             s.probe_gate.learn(listening);
         }
-        answer.map(|a| a.reply)
+        s.last.probe = Some(answer.reply.clone());
+        Some(answer.reply)
     }
 
     /// Post a received chat line, with `§` format codes, to the mods' `ClientChatReceivedEvent` and return what
@@ -1501,6 +1541,7 @@ while [ ! -f "$stage/exit" ]; do sleep 0.02; done
                 chat_taken: false,
                 events: Vec::new(),
                 stalled: false,
+                last: Last::default(),
                 brand: None,
                 hooks: hooks::Hooks::default(),
                 hud: hud::Owned::default(),

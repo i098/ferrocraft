@@ -1381,8 +1381,8 @@ impl Entities {
                 flags,
             } => {
                 let mut e = Entity::new(id, Kind::Player, pos, yaw, pitch);
-                // `renderYawOffset` of a fresh player is 0 until its first tick turns it toward the yaw.
-                (e.body_yaw, e.last_body_yaw) = (0.0, 0.0);
+                // `renderYawOffset` and `rotationYawHead` of a fresh remote player are 0 until a tick or a head packet turns them.
+                (e.body_yaw, e.last_body_yaw, e.head_yaw, e.last_head_yaw) = (0.0, 0.0, 0.0, 0.0);
                 e.uuid = Some(uuid);
                 if let Some((name, textures)) = self.names.get(&uuid) {
                     e.name = Some(name.clone());
@@ -2681,6 +2681,28 @@ mod tests {
         assert_eq!(e.textures.as_deref(), Some("dGV4"));
         assert!(e.sneaking());
         assert_eq!(e.equipment[0].unwrap().id, 276);
+    }
+
+    /// `handleSpawnPlayer` sets only yaw and pitch: the head stays at 0 until `S19PacketEntityHeadLook`.
+    #[test]
+    fn spawned_player_head_yaw_waits_for_head_look() {
+        let mut es = Entities::default();
+        es.apply(EntityEvent::SpawnPlayer {
+            id: 4,
+            uuid: 9,
+            pos: [0; 3],
+            yaw: -128,
+            pitch: 0,
+            held: 0,
+            flags: None,
+        });
+        es.tick();
+        assert_eq!(es.get(4).unwrap().head_yaw, 0.0);
+        es.apply(EntityEvent::HeadLook {
+            id: 4,
+            head_yaw: -128,
+        });
+        assert_eq!(es.get(4).unwrap().head_yaw.abs(), 180.0);
     }
 
     #[test]

@@ -706,19 +706,12 @@ impl Game {
         boarded.then_some(Effect::Mounted)
     }
 
-    /// Bed events of the own player: `handleUseBed` -> `trySleep`, and animation 2 ->
-    /// `wakeUpPlayer(false, false, false)`.
+    /// `handleUseBed` -> `trySleep` for the own player.
     fn apply_bed(&mut self, ev: &NetEvent) {
-        match *ev {
-            NetEvent::UseBed { entity_id, pos } if entity_id == self.entity_id => {
+        if let NetEvent::UseBed { entity_id, pos } = *ev {
+            if entity_id == self.entity_id {
                 (self.bed, self.sleep_timer) = (Some(pos), 0);
             }
-            NetEvent::Entity(EntityEvent::Animation { id, animation: 2 })
-                if id == self.entity_id =>
-            {
-                (self.bed, self.sleep_timer) = (None, 100);
-            }
-            _ => {}
         }
     }
 
@@ -747,6 +740,13 @@ impl Game {
                 if id == self.entity_id =>
             {
                 self.hurt_timer = HURT_TICKS;
+            }
+            // Animation 2 -> `wakeUpPlayer(false, false, false)`; it must come before the
+            // generic entity arm, which takes every other entity event.
+            NetEvent::Entity(EntityEvent::Animation { id, animation: 2 })
+                if id == self.entity_id =>
+            {
+                (self.bed, self.sleep_timer) = (None, 100);
             }
             NetEvent::Entity(EntityEvent::Status {
                 id,
@@ -1359,6 +1359,22 @@ mod tests {
         }
         assert!(g.bolts.is_empty());
         assert_eq!(g.bolts.flash(0.0), 0.0);
+    }
+
+    #[test]
+    fn animation_2_wakes_the_own_player_from_the_bed() {
+        let mut g = Game::new();
+        g.entity_id = 5;
+        g.apply(NetEvent::UseBed {
+            entity_id: 5,
+            pos: [1, 64, 1],
+        });
+        assert!(g.bed.is_some());
+        g.apply(NetEvent::Entity(world::entities::EntityEvent::Animation {
+            id: 5,
+            animation: 2,
+        }));
+        assert!(g.bed.is_none());
     }
 
     #[test]

@@ -539,8 +539,9 @@ impl Entity {
             // Blaze metadata index 16 carries its fire-active bit.
             return self.meta.slime.is_some_and(|flags| flags & 1 != 0);
         }
-        // `EntityWitherSkull.isBurning` returns false (#988); other fireballs keep the fire flag.
-        if self.kind == Kind::Object(66) {
+        // 1.8.9 draws no fire on `EntitySmallFireball` or `EntityWitherSkull` although the server sets
+        // the flag; the large fireball keeps it (#988).
+        if matches!(self.kind, Kind::Object(64 | 66)) {
             return false;
         }
         !self.immune_to_fire() && self.flags & flag::BURNING != 0
@@ -2757,8 +2758,8 @@ mod tests {
         entity.flags = 0;
         assert!(!entity.burning());
         // 1.8.9 `isImmuneToFire` overrides: EntityGhast 56, EntityPigZombie 57, EntityMagmaCube 62,
-        // EntityDragon 63, EntityWither 64, EntityTNTPrimed (object 50); `EntityWitherSkull` (object
-        // 66) overrides `isBurning` to false (#988). Every other id burns;
+        // EntityDragon 63, EntityWither 64, EntityTNTPrimed (object 50); vanilla draws no fire on
+        // `EntitySmallFireball` (object 64) or `EntityWitherSkull` (object 66) (#988). Every other id burns;
         // EntityBlaze 61 is driven by metadata and EntitySkeleton 51 by its type, both below.
         for id in 0..=u8::MAX {
             for kind in [Kind::Mob(id), Kind::Object(id as i8)] {
@@ -2769,7 +2770,7 @@ mod tests {
                 entity.flags = flag::BURNING;
                 let immune = matches!(
                     kind,
-                    Kind::Mob(56 | 57 | 62 | 63 | 64) | Kind::Object(50 | 66)
+                    Kind::Mob(56 | 57 | 62 | 63 | 64) | Kind::Object(50 | 64 | 66)
                 );
                 assert_eq!(entity.burning(), !immune, "{kind:?}");
             }

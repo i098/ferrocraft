@@ -3,6 +3,7 @@
 //! `translate(x, y, 50) scale(-s, s, s) rotateZ(180) rotateX(tilt)` and lit with the two lights of
 //! `enableStandardItemLighting`, so it joins the overlay quad list in draw order.
 
+use super::item::{brightness, dot};
 use super::{build_items_unshaded, build_unshaded, item, EntityDraw, Skins};
 use crate::entity;
 use crate::mesh::MeshData;
@@ -36,28 +37,6 @@ pub fn turns(mouse: [f32; 2]) -> (f32, f32, f32) {
 }
 
 type V3 = [f32; 3];
-
-/// `enableStandardItemLighting`: the directions toward `LIGHT0` and `LIGHT1` in eye space, after the
-/// call's `rotate(135, 0, 1, 0)` and the `scale(-1, 1, 1) rotateZ(180)` already on the stack.
-fn lights() -> [V3; 2] {
-    let (s, c) = 135f32.to_radians().sin_cos();
-    [[0.2, 1.0, -0.7], [-0.2, 1.0, 0.7]].map(|l| {
-        let len = dot(l, l).sqrt();
-        let (x, y, z) = (l[0] / len, l[1] / len, l[2] / len);
-        // Ry(135), then diag(1, -1, 1).
-        [x * c + z * s, -y, -x * s + z * c]
-    })
-}
-
-fn dot(a: V3, b: V3) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-/// Two lights of 0.6 over the 0.4 ambient term, for a unit normal in eye space.
-pub(crate) fn brightness(normal: V3) -> f32 {
-    let lit: f32 = lights().iter().map(|&l| dot(normal, l).max(0.0)).sum();
-    (0.4 + 0.6 * lit).min(1.0)
-}
 
 fn argb(rgb: [f32; 3], light: f32) -> u32 {
     let ch = |v: f32| ((v * light).clamp(0.0, 1.0) * 255.0 + 0.5) as u32;

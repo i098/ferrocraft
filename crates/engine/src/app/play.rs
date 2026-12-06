@@ -619,6 +619,7 @@ impl App {
     }
 
     fn chat_tick(&mut self) {
+        self.sleep_tick();
         self.input.tick_chat();
         if let Some(line) = self.input.take_chat_submit() {
             if let Some(s) = self.link.session() {
@@ -1374,6 +1375,7 @@ impl App {
             }
             Action::Pause => self.open_pause(),
             Action::CloseScreen => self.close_container(),
+            Action::LeaveBed => self.leave_bed(),
             other => self.view_action(other),
         }
     }

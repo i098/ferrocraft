@@ -144,7 +144,7 @@ fn wheel_lines(delta: &MouseScrollDelta) -> f64 {
 }
 
 impl App {
-    fn gui_cursor(&self) -> (i32, i32) {
+    pub(super) fn gui_cursor(&self) -> (i32, i32) {
         let Some(r) = &self.renderer else {
             return (0, 0);
         };
@@ -172,7 +172,7 @@ impl App {
         } else if !down {
             return;
         }
-        if down && button == 0 && self.chat_click() {
+        if down && button == 0 && (self.chat_click() || self.leave_bed_click()) {
             return;
         }
         let (mx, my) = self.gui_cursor();

@@ -82,7 +82,7 @@ impl App {
         }
     }
 
-    fn play_ui_sound(&mut self, name: &'static str) {
+    pub(super) fn play_ui_sound(&mut self, name: &'static str) {
         if let Some(sound) = &mut self.sound {
             sound.play_ui(name);
         }

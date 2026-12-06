@@ -163,9 +163,13 @@ fn border_update(a: ferrocraft_protocol::play::WorldBorderAction) -> world::bord
 }
 
 fn game_events(packet: cb::Packet, dimension: i32) -> io::Result<Vec<NetEvent>> {
-    match crate::tile::event(&packet) {
-        Some(tile) => Ok(vec![tile]),
-        None => other_events(packet, dimension),
+    match (crate::tile::event(&packet), &packet) {
+        (Some(tile), _) => Ok(vec![tile]),
+        (None, cb::Packet::UseBed(b)) => Ok(vec![NetEvent::UseBed {
+            entity_id: b.entity_id.0,
+            pos: [b.location.x, b.location.y, b.location.z],
+        }]),
+        (None, _) => other_events(packet, dimension),
     }
 }
 

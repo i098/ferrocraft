@@ -12,7 +12,7 @@ use crate::spectator::SpectatorGui;
 use crate::status::{self, Status, StatusState};
 use crate::tablist::{Clock, TabList};
 use crate::title::TitleState;
-use crate::toolkit::{Gui, ICONS, WIDGETS};
+use crate::toolkit::{Button, Gui, ICONS, WIDGETS};
 use render::Blend;
 use world::inventory::{items, ItemStack, Slot};
 
@@ -92,6 +92,10 @@ pub struct Frame<'a> {
     pub status_late: bool,
     /// A spectator aims at an entity or at an inventory block, which keeps the crosshair.
     pub spectator_aim: bool,
+    /// `EntityPlayer.getSleepTimer`: the bed fade over the hearts.
+    pub sleep_timer: i32,
+    /// `GuiSleepMP`'s "Leave Bed" button and the mouse position.
+    pub leave_bed: Option<(&'a Button, i32, i32)>,
 }
 
 impl Hud {
@@ -172,7 +176,7 @@ impl Hud {
         self.boss.draw(gui);
         let survival = f.status.is_some_and(Status::survival);
         if let Some(s) = f.status.filter(|_| !f.status_late) {
-            self.draw_status(gui, s);
+            self.draw_status(gui, s, f.sleep_timer);
         }
         self.draw_bar_tooltip(gui, f, spectator, survival);
         if let Some((left, right)) = f.debug {
@@ -196,6 +200,9 @@ impl Hud {
         }
         if let Some(field) = f.chat_input {
             chat::draw_input(gui, field);
+        }
+        if let Some((button, mx, my)) = f.leave_bed {
+            button.draw(gui, mx, my);
         }
         gui.set_color(0xFFFF_FFFF);
     }
@@ -242,14 +249,19 @@ impl Hud {
     pub fn draw_status_bars(&mut self, gui: &mut Gui, f: &Frame) {
         if let Some(s) = f.status.filter(|_| f.status_late) {
             gui.set_blend(Blend::Alpha);
-            self.draw_status(gui, s);
+            self.draw_status(gui, s, f.sleep_timer);
             gui.set_color(0xFFFF_FFFF);
         }
     }
 
-    fn draw_status(&mut self, gui: &mut Gui, s: &Status) {
+    fn draw_status(&mut self, gui: &mut Gui, s: &Status, sleep_timer: i32) {
         if s.survival() {
             status::draw_stats(gui, s, &mut self.status_state, self.update_counter);
+        }
+        // `renderGameOverlay` draws the bed fade between the player stats and the XP bar.
+        if sleep_timer > 0 {
+            let (w, h) = (gui.scale.width, gui.scale.height);
+            gui.fill(0, 0, w, h, sleep_fade(sleep_timer));
         }
         match s.horse_jump {
             Some(p) => status::draw_jump(gui, p),
@@ -384,9 +396,25 @@ fn vignette_shade(lag: &mut f32, brightness: f32) -> u32 {
     ((1.0 - *lag).clamp(0.0, 1.0) * 255.0) as u32
 }
 
+/// The `drawRect` colour of the bed fade: alpha `220 * timer / 100`, then out over ticks 100..110.
+fn sleep_fade(timer: i32) -> u32 {
+    let mut f = timer as f32 / 100.0;
+    if f > 1.0 {
+        f = 1.0 - (timer - 100) as f32 / 10.0;
+    }
+    ((220.0 * f) as i32 as u32) << 24 | 0x10_1020
+}
+
 #[cfg(test)]
 mod tests {
-    use super::vignette_shade;
+    use super::{sleep_fade, vignette_shade};
+
+    #[test]
+    fn sleep_fade_darkens_to_220_then_clears_after_waking() {
+        assert_eq!(sleep_fade(50), 110 << 24 | 0x10_1020);
+        assert_eq!(sleep_fade(100), 220 << 24 | 0x10_1020);
+        assert_eq!(sleep_fade(105), 110 << 24 | 0x10_1020);
+    }
 
     fn settle(brightness: f32) -> u32 {
         let mut lag = 0.0;

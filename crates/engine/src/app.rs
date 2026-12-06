@@ -27,6 +27,7 @@ mod play;
 mod screen;
 mod skull;
 mod sky_darkness;
+mod sleep;
 mod use_entity;
 mod vehicle;
 
@@ -690,6 +691,9 @@ impl App {
             self.ui.settings.fov
                 * (self.fov_mod.1 + (self.fov_mod.0 - self.fov_mod.1) * frac as f32),
         );
+        if let Some(cam) = self.sleep_camera(fov) {
+            return cam;
+        }
         let ray = self.view_ray(frac).filter(|_| self.game.player.is_some());
         let Some((eye, yaw, pitch, ..)) = ray else {
             return Camera {
@@ -1074,6 +1078,7 @@ impl App {
             .map(|(id, damage, glint, dye)| (id, self.held_variant(id, damage), glint, dye));
         let fluid = self.fluid_at(cam.pos);
         let axes = self.debug_axes();
+        let hand_visible = self.hand_visible();
         let Some(r) = &mut self.renderer else { return };
         for (name, png) in textures {
             r.register_texture(&name, &png);
@@ -1125,24 +1130,18 @@ impl App {
                 phase_ms: (now % 3000) as u32,
             }
         }));
-        r.set_hand(
-            (!self.hide_hud
-                && self.perspective == 0
-                && self.game.player.is_some()
-                && self.game.gamemode != 3)
-                .then(|| Hand {
-                    held: hand_item.map(|(id, damage, _, dye)| HeldKind::Item { id, damage, dye }),
-                    swing,
-                    lowered,
-                    using,
-                    glint: hand_item.is_some_and(|h| h.2),
-                    arm: render::ArmSkin {
-                        slim: local_slim,
-                        parts: self.ui.settings.model_parts,
-                    },
-                    look,
-                }),
-        );
+        r.set_hand(hand_visible.then(|| Hand {
+            held: hand_item.map(|(id, damage, _, dye)| HeldKind::Item { id, damage, dye }),
+            swing,
+            lowered,
+            using,
+            glint: hand_item.is_some_and(|h| h.2),
+            arm: render::ArmSkin {
+                slim: local_slim,
+                parts: self.ui.settings.model_parts,
+            },
+            look,
+        }));
         r.set_on_fire(
             self.perspective == 0
                 && self.game.player.is_some()
@@ -1461,6 +1460,8 @@ impl App {
                         self.game.aim(eye, yaw, pitch, skip, vehicle)
                     },
                 ));
+            let leave_bed = self.leave_bed_button();
+            let (mx, my) = self.gui_cursor();
             let frame = gui::Frame {
                 partial_ticks: frac as f32,
                 chat_input: self.input.chat_field(),
@@ -1491,6 +1492,8 @@ impl App {
                 no_crosshair: false,
                 status_late: false,
                 spectator_aim,
+                sleep_timer: self.game.sleep_timer,
+                leave_bed: leave_bed.as_ref().map(|b| (b, mx, my)),
             };
             ferrocraft_modhost::ModHost::draw(
                 self.mods.as_ref(),

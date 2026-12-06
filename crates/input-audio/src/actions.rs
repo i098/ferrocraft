@@ -38,6 +38,8 @@ pub enum Action {
     ChatScroll(i32),
     /// PageUp (+1) or PageDown (-1) in chat: `GuiNewChat.scroll` by a page less one line.
     ChatPage(i32),
+    /// Escape or the "Leave Bed" button of `GuiSleepMP`: `wakeFromSleep`.
+    LeaveBed,
     Inventory,
     /// Q drops one item, Ctrl+Q the whole stack.
     Drop {

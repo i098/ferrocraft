@@ -6,8 +6,6 @@ use super::{
 };
 
 const LOGO: &str = "textures/gui/title/minecraft.png";
-/// shortcut: the first panorama face drawn flat, not the spinning blurred cube; port `renderSkybox` for full parity.
-const PANORAMA: &str = "textures/gui/title/background/panorama_0.png";
 
 const OPTIONS: i32 = 0;
 const SINGLEPLAYER: i32 = 1;
@@ -19,6 +17,8 @@ const REALMS: i32 = 14;
 pub struct Title {
     splash: String,
     buttons: Vec<Button>,
+    /// `Minecraft.getSystemTime` when the screen opened: `panoramaTimer` counts ticks from it.
+    opened_ms: u64,
 }
 
 impl Title {
@@ -33,6 +33,7 @@ impl Title {
         Title {
             splash,
             buttons: Vec::new(),
+            opened_ms: ctx.now_ms,
         }
     }
 }
@@ -71,14 +72,21 @@ impl Screen for Title {
 
     fn draw(&mut self, c: &mut dyn Canvas, mx: i32, my: i32, ctx: &mut Ctx) {
         let (w, h) = (ctx.width, ctx.height);
-        c.blit(
-            PANORAMA,
-            0.0,
-            0.0,
-            w as f32,
-            h as f32,
-            [0.0, 0.0, 1.0, 1.0],
-            0xffffffff,
+        // `renderSkybox`: the renderer draws the blurred 256x256 view of `panorama:<timer>`.
+        let timer = ctx.now_ms.saturating_sub(self.opened_ms) as f32 / 50.0;
+        let f = 120.0 / w.max(h) as f32;
+        let (f1, f2) = (h as f32 * f / 256.0, w as f32 * f / 256.0);
+        let (wf, hf) = (w as f32, h as f32);
+        c.quad(
+            &format!("panorama:{timer}"),
+            [[0.0, hf], [wf, hf], [wf, 0.0], [0.0, 0.0]],
+            [
+                [0.5 - f1, 0.5 + f2],
+                [0.5 - f1, 0.5 - f2],
+                [0.5 + f1, 0.5 - f2],
+                [0.5 + f1, 0.5 + f2],
+            ],
+            [0xffffffff; 4],
         );
         c.gradient(0, 0, w, h, 0x80ffffff, 0x00ffffff);
         c.gradient(0, 0, w, h, 0x00000000, 0x80000000);

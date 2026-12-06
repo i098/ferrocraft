@@ -250,6 +250,8 @@ pub struct Renderer {
     textures: HashMap<String, wgpu::BindGroup>,
     /// Icon texture path of item `(id, damage)`, `None` when its model is not a flat sprite.
     item_textures: HashMap<(i16, i16), Option<String>>,
+    /// `panorama_0..5.png`, decoded on the first title-screen frame.
+    panorama_faces: Option<[Image; 6]>,
     source: Option<AssetSource>,
     atlas: Arc<Atlas>,
     atlas_tex: wgpu::Texture,
@@ -602,6 +604,7 @@ impl Renderer {
                 (entity::gui::BLOCK_ATLAS.to_owned(), block_atlas),
             ]),
             item_textures: HashMap::new(),
+            panorama_faces: None,
             source,
             mesher: Mesher::new(atlas.clone()),
             atlas,
@@ -792,6 +795,21 @@ impl Renderer {
             .and_then(|base| base.parse().ok())
         {
             self.banner_item_image(base).unwrap_or_else(missing_tile)
+        } else if let Some(timer) = tex.strip_prefix("panorama:").and_then(|t| t.parse().ok()) {
+            // A new timer replaces the frame before it.
+            self.textures.retain(|k, _| !k.starts_with("panorama:"));
+            let faces = self.panorama_faces.get_or_insert_with(|| {
+                std::array::from_fn(|i| {
+                    let path =
+                        format!("assets/minecraft/textures/gui/title/background/panorama_{i}.png");
+                    self.source
+                        .as_mut()
+                        .and_then(|s| s.read(&path))
+                        .and_then(|b| decode_png(&b))
+                        .unwrap_or_else(missing_tile)
+                })
+            });
+            crate::panorama::render(faces, timer)
         } else {
             let path = format!("assets/minecraft/{tex}");
             let image = self
@@ -816,14 +834,15 @@ impl Renderer {
             image.height as u32,
             &image.rgba,
         );
-        // `shadow.png.mcmeta` requests blur and clamp instead of the atlas sampler.
-        let shadow_sampler = (tex == entity::shadow::TEXTURE).then(|| {
-            self.device.create_sampler(&wgpu::SamplerDescriptor {
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                ..Default::default()
-            })
-        });
+        // `shadow.png.mcmeta` requests blur and clamp, and `rotateAndBlurSkybox` sets GL_LINEAR, instead of the atlas sampler.
+        let shadow_sampler =
+            (tex == entity::shadow::TEXTURE || tex.starts_with("panorama:")).then(|| {
+                self.device.create_sampler(&wgpu::SamplerDescriptor {
+                    mag_filter: wgpu::FilterMode::Linear,
+                    min_filter: wgpu::FilterMode::Linear,
+                    ..Default::default()
+                })
+            });
         let group = bind_group(
             &self.device,
             &self.layout_bg,

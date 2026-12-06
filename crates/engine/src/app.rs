@@ -150,6 +150,13 @@ pub struct App {
     dig_ticks: u32,
     /// Whether the chat input was open last tick; closing it resets the chat scroll.
     chat_open: bool,
+    /// Chat lines and chat input changes for the mod host, oldest first; see `flush_chat`.
+    chat_held: std::collections::VecDeque<(
+        ferrocraft_modhost::ChatKind,
+        Vec<ferrocraft_net_client::Styled>,
+    )>,
+    /// The first of `chat_held` was posted and waits for its verdict.
+    chat_asked: bool,
     /// `Entity.distanceWalkedOnStepModified` and `nextStepDistance` for footstep sounds.
     walked: f32,
     next_step: i32,
@@ -248,6 +255,8 @@ impl App {
             sent_move: movement::SentMovement::default(),
             dig_ticks: 0,
             chat_open: false,
+            chat_held: std::collections::VecDeque::new(),
+            chat_asked: false,
             walked: 0.0,
             next_step: 0,
             own_sounds: own_sounds::State::default(),
@@ -1763,6 +1772,7 @@ impl ApplicationHandler for App {
             self.x11_focus.poll(w);
         }
         self.pump_network();
+        self.flush_chat();
         let due = self.pace_frame(el);
         if due {
             let (dx, dy) = self.input.take_look_delta();

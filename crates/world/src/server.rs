@@ -372,7 +372,11 @@ fn run(
             world.tick();
             players.extend(joins.try_iter());
             // `NetworkSystem.networkTick`: a failed connection drops only that player.
-            players.retain_mut(|p| p.tick(world).is_ok());
+            players.retain_mut(|p| {
+                p.tick(world)
+                    .map_err(|e| eprintln!("A player lost connection: {e}"))
+                    .is_ok()
+            });
             ticks += 1;
             max_tick = max_tick.max(t.elapsed());
         }

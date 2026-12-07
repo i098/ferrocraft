@@ -1739,6 +1739,7 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => {
                 crate::log::line("window close requested");
+                self.stop_integrated();
                 el.exit();
             }
             WindowEvent::Resized(s) => {

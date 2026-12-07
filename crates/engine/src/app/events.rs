@@ -197,7 +197,7 @@ impl App {
     }
 
     /// `IntegratedServer.initiateShutdown`: stop the loop and save the world.
-    fn stop_integrated(&mut self) {
+    pub(super) fn stop_integrated(&mut self) {
         if let Some(Err(e)) = self.integrated.take().map(|s| s.stop()) {
             crate::log::line(&format!("Couldn't save the world: {e}"));
         }
@@ -332,6 +332,7 @@ impl App {
 
     pub(super) fn pump_network(&mut self) {
         if let Some(e) = self.link.poll_login() {
+            self.stop_integrated();
             let m = metrics!(self);
             let q = self.ui.connect_failed(&m, &e.to_string());
             self.run_effects(q);

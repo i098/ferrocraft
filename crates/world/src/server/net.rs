@@ -55,7 +55,8 @@ impl Player {
             decoder: FrameDecoder::default(),
             encoder: FrameEncoder::default(),
             state: State::Handshake,
-            view,
+            // `PlayerManager` clamps the view distance to 3..=32.
+            view: view.clamp(3, 32),
             pos: [0.0; 3],
             center: None,
             sent: HashSet::new(),

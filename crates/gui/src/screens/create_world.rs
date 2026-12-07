@@ -1,13 +1,16 @@
 //! `GuiCreateWorld`.
 
 use super::achievements::java_hash;
+use super::flat_world::CreateFlatWorld;
 use super::{
-    centered, default_background, draw_buttons, key, press, release_all, text, wrap, Button,
-    Canvas, Ctx, Mods, Nav, Screen, TextField, GRAY_LABEL, WHITE,
+    centered, connecting::Connecting, default_background, draw_buttons, key, press, release_all,
+    text, wrap, Button, Canvas, Ctx, Mods, Nav, Screen, TextField, GRAY_LABEL, WHITE,
 };
 use ferrocraft_net_client::{create_world, world_exists, NewWorld, WorldSave};
+use std::cell::RefCell;
 use std::hash::{BuildHasher, Hasher};
 use std::path::Path;
+use std::rc::Rc;
 
 const CREATE: i32 = 0;
 const CANCEL: i32 = 1;
@@ -60,6 +63,8 @@ pub struct CreateWorld {
     cheats_set: bool,
     bonus: bool,
     world_type: usize,
+    /// `chunkProviderSettingsJson`: the generator options; the Customize screen writes it.
+    options: Rc<RefCell<String>>,
     more: bool,
     folder: String,
     buttons: Vec<Button>,
@@ -77,6 +82,7 @@ impl CreateWorld {
             cheats_set: false,
             bonus: false,
             world_type: 0,
+            options: Rc::default(),
             more: false,
             folder: String::new(),
             buttons: Vec::new(),
@@ -185,6 +191,9 @@ impl CreateWorld {
         for (id, v) in vis {
             self.button(id).visible = v;
         }
+        // shortcut: GuiCustomizeWorldScreen is not built, so Customize stays disabled for the
+        // Customized type; vanilla enables it there too.
+        self.button(CUSTOMIZE).enabled = t != CUSTOMIZED;
         self.update_labels(ctx);
     }
 
@@ -214,7 +223,14 @@ impl CreateWorld {
             BONUS => self.bonus = !self.bonus,
             MAP_TYPE => {
                 self.world_type = (self.world_type + 1) % TYPES.len();
+                self.options.borrow_mut().clear();
                 self.show_more(self.more, ctx);
+            }
+            CUSTOMIZE => {
+                let options = self.options.clone();
+                return Some(Nav::Child(Box::new(move |p| {
+                    Box::new(CreateFlatWorld::new(p, options))
+                })));
             }
             CHEATS => {
                 self.cheats_set = true;
@@ -227,9 +243,8 @@ impl CreateWorld {
         None
     }
 
-    /// `actionPerformed` for Create New World.
-    /// shortcut: writes only `level.dat` and returns to the world list; vanilla starts the integrated
-    /// server and joins the world (#1027 steps 3 and 4).
+    /// `actionPerformed` for Create New World: write `level.dat`, then
+    /// `Minecraft.launchIntegratedServer` joins the new world.
     fn create(&mut self, ctx: &mut Ctx) -> Option<Nav> {
         let saves = ctx.game_dir.join("saves");
         self.update_folder(&saves);
@@ -244,11 +259,16 @@ impl CreateWorld {
             cheats: self.cheats && !hardcore,
             generator: generator.to_owned(),
             generator_version,
+            generator_options: self.options.borrow().clone(),
         };
         if let Err(e) = create_world(&saves, &self.folder, &world) {
             eprintln!("Couldn't create world {}: {e}", self.folder);
+            return self.parent.take().map(Nav::Open);
         }
-        self.parent.take().map(Nav::Open)
+        let folder = self.folder.clone();
+        self.parent
+            .take()
+            .map(|p| Nav::Open(Box::new(Connecting::world(p, folder))))
     }
 }
 
@@ -314,9 +334,6 @@ impl Screen for CreateWorld {
             b(CHEATS, w / 2 - 155, 151, "selectWorld.allowCommands"),
             b(CUSTOMIZE, w / 2 + 5, 120, "selectWorld.customizeType"),
         ];
-        // shortcut: GuiCreateFlatWorld and GuiCustomizeWorldScreen are not built, so Customize
-        // stays disabled.
-        self.button(CUSTOMIZE).enabled = false;
         let free = self.mode != Mode::Hardcore;
         self.button(CHEATS).enabled = free;
         self.button(BONUS).enabled = free;

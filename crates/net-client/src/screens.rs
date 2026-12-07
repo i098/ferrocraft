@@ -368,6 +368,8 @@ pub struct NewWorld {
     /// `WorldType.getWorldTypeName`, such as `default` or `flat`.
     pub generator: String,
     pub generator_version: i32,
+    /// `generatorOptions`, such as the superflat layers.
+    pub generator_options: String,
 }
 
 /// Writes `saves/<folder>/level.dat` as `WorldInfo.updateTagCompound` does for a new world.
@@ -384,7 +386,10 @@ pub fn create_world(saves: &Path, folder: &str, w: &NewWorld) -> io::Result<()> 
         ("RandomSeed".into(), Tag::Long(w.seed)),
         ("generatorName".into(), Tag::String(w.generator.clone())),
         ("generatorVersion".into(), Tag::Int(w.generator_version)),
-        ("generatorOptions".into(), Tag::String(String::new())),
+        (
+            "generatorOptions".into(),
+            Tag::String(w.generator_options.clone()),
+        ),
         ("GameType".into(), Tag::Int(w.game_mode)),
         ("MapFeatures".into(), b(w.structures)),
         ("SpawnX".into(), Tag::Int(0)),
@@ -563,6 +568,7 @@ mod tests {
             cheats: true,
             generator: "flat".into(),
             generator_version: 0,
+            generator_options: "3;minecraft:bedrock;1;".into(),
         };
         assert!(!world_exists(&dir, "a"));
         create_world(&dir, "a", &w).unwrap();

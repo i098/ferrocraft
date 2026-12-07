@@ -40,8 +40,6 @@ impl Player {
         new.sort_by_key(|&(x, z)| (x - center.0).pow(2) + (z - center.1).pow(2));
         for (x, z) in new {
             self.sent.insert((x, z));
-            // shortcut: a chunk missing on disk stays empty; vanilla generates it (world
-            // generation is a later step of #1027).
             if let Some(column) = world.column(x, z)? {
                 let (bitmask, data) = column.packet_data();
                 self.send(&cb::Packet::from(cb::ChunkData {

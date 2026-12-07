@@ -565,6 +565,9 @@ impl App {
                     }
                     (wet(), false)
                 }
+                // `S0EPacketSpawnObject` sends the acceleration only with a shooter; with none, the client
+                // `EntityFireball` divides 0 by 0, its position goes NaN after the first tick and so do its particles.
+                63 | 64 | 66 if e.owner == 0 => continue,
                 63 | 64 | 66 => (wet(), true),
                 // `EntityFireworkRocket.onUpdate`: a spark from the tail every tick.
                 76 => {

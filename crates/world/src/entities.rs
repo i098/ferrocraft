@@ -299,8 +299,8 @@ pub struct Entity {
     pub potion_color: i32,
     /// Experience orbs: the `count` of `SpawnExperienceOrb` (`xpValue`), which picks the icon.
     pub xp: i16,
-    /// Arrows: id of the shooter; fishing bobbers: id of the player who cast it (the `SpawnObject` data). 0 for any
-    /// other entity.
+    /// Arrows and fireballs: id of the shooter; fishing bobbers: id of the player who cast it (the `SpawnObject`
+    /// data). 0 for any other entity.
     pub owner: i32,
     /// Metadata index 8: every active effect is ambient (beacon).
     pub potion_ambient: bool,
@@ -1506,7 +1506,7 @@ impl Entities {
                 }
                 e.vel = velocity(vel);
                 e.meta.vehicle.cart = crate::vehicle::cart_type(kind, data);
-                if matches!(kind, 60 | 90) {
+                if matches!(kind, 60 | 63 | 64 | 66 | 90) {
                     e.owner = data;
                 }
                 if kind == 70 {

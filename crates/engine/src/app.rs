@@ -355,6 +355,13 @@ impl App {
             .find_map(|d| AssetIndex::load(d, "1.8.9").ok())
     }
 
+    /// `Minecraft.setWindowIcon`: `icons/icon_32x32.png` from the launcher's asset index.
+    fn window_icon(&self) -> Option<winit::window::Icon> {
+        let bytes = std::fs::read(self.asset_index()?.path("icons/icon_32x32.png")?).ok()?;
+        let img = render::decode_png(&bytes)?;
+        winit::window::Icon::from_rgba(img.rgba, img.width as u32, img.height as u32).ok()
+    }
+
     /// Folders that may hold `assets/indexes`: the one that holds `--assetsDir` (the launcher's
     /// own, as vanilla reads it), then `--gameDir` and its parent.
     fn minecraft_dirs(&self) -> Vec<std::path::PathBuf> {
@@ -1713,7 +1720,8 @@ impl ApplicationHandler for App {
                 self.args
                     .fullscreen
                     .then_some(winit::window::Fullscreen::Borderless(None)),
-            );
+            )
+            .with_window_icon(self.window_icon());
         let window = Arc::new(el.create_window(attrs).expect("create window"));
         self.renderer = Some(Renderer::new(window.clone(), self.asset_source()));
         self.load_assets();

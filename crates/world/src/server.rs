@@ -3,12 +3,13 @@
 //!
 //! `Server::start` loads `level.dat` and every region of an existing world on a new thread, ticks
 //! it at 20 TPS and saves it when `Server::stop` is called. `Server::connect` adds a client through
-//! an in-process channel (see [`net`]). Chunks stay as region NBT bytes: no world generation,
+//! an in-process channel (see [`players`]). Chunks stay as region NBT bytes: no world generation,
 //! block ticks or entities yet.
 
-mod net;
+mod column;
+mod players;
 
-pub use net::LocalChannel;
+pub use players::LocalChannel;
 
 use std::{
     fs,
@@ -29,7 +30,7 @@ use ferrocraft_protocol::{
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 
 use crate::region::Region;
-use net::Player;
+use players::Player;
 
 /// `MinecraftServer.run` ticks once per 50 ms.
 const TICK_MS: u64 = 50;

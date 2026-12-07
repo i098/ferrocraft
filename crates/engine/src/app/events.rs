@@ -58,22 +58,19 @@ impl App {
             UiEffect::Sound(name) => self.play_ui_sound(name),
             UiEffect::Connect { host, port } => self.connect(&host, port),
             UiEffect::PlayWorld { folder } => self.play_world(&folder),
-            UiEffect::CancelConnect => {
-                self.link = Link::Offline;
-                self.stop_integrated();
-            }
+            UiEffect::CancelConnect => self.cancel_connect(),
             UiEffect::Disconnect => self.leave_world(),
+            other => self.run_game_effect(other),
+        }
+    }
+
+    fn run_game_effect(&mut self, effect: UiEffect) {
+        match effect {
             UiEffect::Respawn => self.respawn(),
-            UiEffect::RequestStats => {
-                let r = self.link.session().map(|s| s.request_stats());
-                self.send_result(r.unwrap_or(Ok(())));
-            }
+            UiEffect::RequestStats => self.request_stats(),
             UiEffect::SignText { pos, lines } => self.send_sign(pos, &lines),
             UiEffect::Quit => self.quit = true,
-            UiEffect::SettingsSaved => {
-                self.apply_settings();
-                self.send_client_settings();
-            }
+            UiEffect::SettingsSaved => self.settings_saved(),
             UiEffect::LanguageChanged => self.change_language(),
             UiEffect::OpenUrl(url) => open_url(&url),
             UiEffect::SuperSecret => self.super_secret(),
@@ -83,6 +80,12 @@ impl App {
                 hash,
                 accepted,
             } => self.answer_server_pack(&url, &hash, accepted),
+            // Handled by `run_effect`.
+            UiEffect::Sound(_)
+            | UiEffect::Connect { .. }
+            | UiEffect::PlayWorld { .. }
+            | UiEffect::CancelConnect
+            | UiEffect::Disconnect => {}
         }
     }
 
@@ -108,6 +111,21 @@ impl App {
             let r = s.send_position_look(x, y, z, yaw, pitch, false);
             self.send_result(r);
         }
+    }
+
+    fn cancel_connect(&mut self) {
+        self.link = Link::Offline;
+        self.stop_integrated();
+    }
+
+    fn request_stats(&mut self) {
+        let r = self.link.session().map(|s| s.request_stats());
+        self.send_result(r.unwrap_or(Ok(())));
+    }
+
+    fn settings_saved(&mut self) {
+        self.apply_settings();
+        self.send_client_settings();
     }
 
     fn respawn(&mut self) {

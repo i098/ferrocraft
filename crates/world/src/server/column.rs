@@ -1,14 +1,25 @@
 //! Anvil chunk columns of the integrated server: reading `AnvilChunkLoader.readChunkFromNBT` data
 //! and writing the `S21PacketChunkData` payload.
 
-use std::io;
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::HashMap,
+    io,
+};
 
 use ferrocraft_protocol::{
     nbt::{Compound, Nbt, Tag},
     Reader, Wire,
 };
 
-use super::{bad, LevelInfo, World};
+use super::{
+    bad,
+    gen::{
+        noise::{Generator, NULL},
+        WorldType,
+    },
+    LevelInfo, World,
+};
 use crate::region::{Chunk, Region};
 
 pub(super) fn get<'a>(c: &'a Compound, key: &str) -> Option<&'a Tag> {
@@ -20,6 +31,7 @@ fn get_mut<'a>(c: &'a mut Compound, key: &str) -> Option<&'a mut Tag> {
 }
 
 /// One section of an Anvil chunk, as `ExtendedBlockStorage` holds it.
+#[derive(Clone)]
 struct Section {
     y: u8,
     /// `id << 4 | meta`, indexed `y << 8 | z << 4 | x`.
@@ -29,9 +41,28 @@ struct Section {
 }
 
 /// The block part of an Anvil chunk (`AnvilChunkLoader.readChunkFromNBT`).
+#[derive(Clone)]
 pub(super) struct Column {
     sections: Vec<Section>,
     biomes: Vec<u8>,
+}
+
+/// The noise generator of the world, made on first use, and the chunks it made.
+/// shortcut: generated chunks stay in memory until a block breaks in them; add unloading with
+/// on-demand chunk loading.
+#[derive(Default)]
+pub(super) struct Generated {
+    generator: OnceCell<Option<Generator>>,
+    chunks: RefCell<HashMap<(i32, i32), Column>>,
+}
+
+/// `Block.getLightOpacity` of the blocks that noise terrain holds.
+fn opacity(state: u16) -> i32 {
+    match state >> 4 {
+        0 | 10 | 11 | 111 => 0,
+        8 | 9 | 79 => 3,
+        _ => 15,
+    }
 }
 
 fn bytes(c: &Compound, key: &str, len: usize) -> io::Result<Vec<u8>> {
@@ -135,6 +166,50 @@ impl Column {
         }
     }
 
+    /// The `Chunk` of a `ChunkProviderGenerate` primer (`NULL` reads as air), with
+    /// `Chunk.generateSkylightMap` sky light. shortcut: no block light (lava) and no light
+    /// spread sideways into caves; add both with the server lighting engine.
+    fn generated(blocks: &[u16; 65536], biomes: &[u8; 256]) -> Self {
+        let state = |x: usize, y: usize, z: usize| match blocks[x << 12 | z << 8 | y] {
+            NULL => 0,
+            s => s,
+        };
+        let top = (0..256)
+            .rev()
+            .find(|&y| (0..256).any(|c| state(c & 15, y, c >> 4) != 0))
+            .map_or(0, |y| y >> 4);
+        let mut sections: Vec<Section> = (0..=top)
+            .map(|sy| Section {
+                y: sy as u8,
+                blocks: (0..4096)
+                    .map(|i| state(i & 15, sy << 4 | i >> 8, i >> 4 & 15))
+                    .collect(),
+                block_light: vec![0; 2048],
+                sky_light: vec![0; 2048],
+            })
+            .collect();
+        for c in 0..256 {
+            let mut light = 15;
+            for y in (0..(top + 1) << 4).rev() {
+                let s = &mut sections[y >> 4];
+                let i = (y & 15) << 8 | c;
+                let mut op = opacity(s.blocks[i]);
+                if op == 0 && light != 15 {
+                    op = 1;
+                }
+                light -= op.min(light);
+                if light == 0 {
+                    break;
+                }
+                s.sky_light[i >> 1] |= (light as u8) << ((i & 1) * 4);
+            }
+        }
+        Self {
+            sections,
+            biomes: biomes.to_vec(),
+        }
+    }
+
     /// `AnvilChunkLoader.writeChunkToNBT` for chunk `x`, `z` with no entities, so a vanilla
     /// client can open the saved world.
     fn to_nbt(&self, x: i32, z: i32) -> Vec<u8> {
@@ -207,6 +282,22 @@ impl LevelInfo {
             _ => None,
         }
     }
+
+    /// `ChunkProviderGenerate` for a `default`, `largeBiomes` or `amplified` world, else `None`.
+    fn generator(&self) -> Option<Generator> {
+        let Some(Tag::String(name)) = self.get("generatorName") else {
+            return None;
+        };
+        let world_type = [
+            ("default", WorldType::Default),
+            ("largeBiomes", WorldType::LargeBiomes),
+            ("amplified", WorldType::Amplified),
+        ]
+        .into_iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))?
+        .1;
+        Some(Generator::new(self.long("RandomSeed"), world_type))
+    }
 }
 
 impl World {
@@ -219,9 +310,18 @@ impl World {
     }
 
     /// The chunk at chunk coordinates `x`, `z`: from its region, else generated.
-    /// shortcut: only `flat` worlds generate; other types send no chunk until their
-    /// `ChunkProviderGenerate` port lands. Generated chunks are not saved (deterministic).
+    /// Generated chunks are not saved (deterministic).
     pub(super) fn column(&self, x: i32, z: i32) -> io::Result<Option<Column>> {
+        self.with_column(x, z, Column::clone)
+    }
+
+    /// `f` of the chunk at `x`, `z`, without a copy of a cached generated chunk.
+    fn with_column<R>(
+        &self,
+        x: i32,
+        z: i32,
+        f: impl FnOnce(&Column) -> R,
+    ) -> io::Result<Option<R>> {
         let stored = self
             .region(x, z)
             .and_then(|r| {
@@ -231,22 +331,36 @@ impl World {
             })
             .map(|c| Column::parse(&c.nbt))
             .transpose()?;
-        let flat = matches!(self.info.get("generatorName"), Some(Tag::String(s)) if s == "flat");
-        Ok(stored.or_else(|| flat.then(Column::flat)))
+        if let Some(c) = stored {
+            return Ok(Some(f(&c)));
+        }
+        if matches!(self.info.get("generatorName"), Some(Tag::String(s)) if s == "flat") {
+            return Ok(Some(f(&Column::flat())));
+        }
+        let g = &self.generated;
+        let Some(generator) = g.generator.get_or_init(|| self.info.generator()) else {
+            return Ok(None);
+        };
+        let mut chunks = g.chunks.borrow_mut();
+        let column = chunks.entry((x, z)).or_insert_with(|| {
+            let (blocks, biomes) = generator.chunk(x, z);
+            Column::generated(&blocks, &biomes)
+        });
+        Ok(Some(f(column)))
     }
 
     /// The block state (`id << 4 | meta`) at `p`; 0 in a chunk that is not stored.
     pub(super) fn block_state(&self, [x, y, z]: [i32; 3]) -> io::Result<u16> {
-        let Some(column) = self.column(x >> 4, z >> 4)? else {
-            return Ok(0);
-        };
-        Ok(column
-            .sections
-            .iter()
-            .find(|s| i32::from(s.y) == y >> 4)
-            .map_or(0, |s| {
-                s.blocks[((y & 15) << 8 | (z & 15) << 4 | (x & 15)) as usize]
-            }))
+        let state = self.with_column(x >> 4, z >> 4, |column| {
+            column
+                .sections
+                .iter()
+                .find(|s| i32::from(s.y) == y >> 4)
+                .map_or(0, |s| {
+                    s.blocks[((y & 15) << 8 | (z & 15) << 4 | (x & 15)) as usize]
+                })
+        })?;
+        Ok(state.unwrap_or(0))
     }
 
     /// `World.setBlockToAir` on the stored Anvil NBT: the block id, meta and add nibbles, its
@@ -273,6 +387,7 @@ impl World {
                 let nbt = column.to_nbt(cx, cz);
                 let chunk = Chunk { timestamp: 0, nbt };
                 self.regions[r].1.set_chunk(rx, rz, Some(chunk));
+                self.generated.chunks.get_mut().remove(&(cx, cz));
                 r
             }
         };

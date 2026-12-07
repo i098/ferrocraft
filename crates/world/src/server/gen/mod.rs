@@ -2,6 +2,7 @@
 
 pub mod carver;
 pub mod layer;
+pub mod noise;
 
 /// `WorldType` of a generated world. `Amplified` changes only the terrain heights, not the biomes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

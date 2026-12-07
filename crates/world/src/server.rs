@@ -4,8 +4,8 @@
 //! `Server::start` loads `level.dat` and every region of an existing world on a new thread, ticks
 //! it at 20 TPS and saves it on pause and on `Server::stop`. `Server::connect` adds a client through
 //! an in-process channel (see [`players`]). Chunks stay as region NBT bytes, and a broken block
-//! goes into them; a `flat` world generates its missing chunks. No other world generation, block
-//! ticks or entities yet.
+//! goes into them; a `flat`, `default`, `largeBiomes` or `amplified` world generates its missing
+//! chunks (no structures or decoration yet). No block ticks or entities yet.
 
 mod column;
 mod entities;
@@ -82,6 +82,17 @@ impl JavaRandom {
     /// `nextFloat`.
     fn next_float(&mut self) -> f32 {
         self.next(24) as f32 / (1 << 24) as f32
+    }
+
+    /// `nextDouble`.
+    fn next_double(&mut self) -> f64 {
+        let high = i64::from(self.next(26)) << 27;
+        (high + i64::from(self.next(27))) as f64 * (1.0 / (1u64 << 53) as f64)
+    }
+
+    /// `nextBoolean`.
+    fn next_boolean(&mut self) -> bool {
+        self.next(1) != 0
     }
 }
 
@@ -196,6 +207,8 @@ struct World {
     collected: Vec<(i32, i32)>,
     /// The next free entity id, for entities and players alike.
     next_id: i32,
+    /// The noise generator and the chunks it made (see `column`).
+    generated: column::Generated,
 }
 
 impl World {
@@ -244,6 +257,7 @@ impl World {
             entities,
             collected: Vec::new(),
             next_id,
+            generated: Default::default(),
         })
     }
 
@@ -621,6 +635,7 @@ mod tests {
             entities: Vec::new(),
             collected: Vec::new(),
             next_id: 1,
+            generated: Default::default(),
         }
     }
 

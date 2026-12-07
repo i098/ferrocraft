@@ -3,8 +3,9 @@
 //!
 //! `Server::start` loads `level.dat` and every region of an existing world on a new thread, ticks
 //! it at 20 TPS and saves it on pause and on `Server::stop`. `Server::connect` adds a client through
-//! an in-process channel (see [`players`]). Chunks stay as region NBT bytes; a `flat` world
-//! generates its missing chunks. No other world generation, block ticks or entities yet.
+//! an in-process channel (see [`players`]). Chunks stay as region NBT bytes, and a broken block
+//! goes into them; a `flat` world generates its missing chunks. No other world generation, block
+//! ticks or entities yet.
 
 mod column;
 mod lan;
@@ -175,6 +176,8 @@ struct World {
     raining: bool,
     thunder_time: i32,
     thundering: bool,
+    /// `World.setBlockToAir` positions since the last network tick, for `S23` to every client.
+    broken: Vec<[i32; 3]>,
 }
 
 impl World {
@@ -211,6 +214,7 @@ impl World {
             info,
             regions,
             rand: JavaRandom::new(seed),
+            broken: Vec::new(),
         })
     }
 
@@ -256,6 +260,10 @@ impl World {
         info.set("thunderTime", Tag::Int(self.thunder_time));
         info.set("thundering", Tag::Byte(i8::from(self.thundering)));
         info.set("LastPlayed", Tag::Long(now_ms));
+        if !self.regions.is_empty() {
+            // A new world has no region folder until its first stored chunk.
+            fs::create_dir_all(self.dir.join("region"))?;
+        }
         for (path, region) in &self.regions {
             let tmp = path.with_extension("mca.tmp");
             fs::write(&tmp, region.write()?)?;
@@ -503,9 +511,12 @@ fn take_in(
 /// the players as they stood at the start of the tick.
 fn network_tick(world: &mut World, players: &mut Vec<Player>) {
     let seen: Vec<Seen> = players.iter().filter_map(Player::seen).collect();
+    // The blocks broken in the last tick, so every client gets the breaks of all players.
+    let broken = std::mem::take(&mut world.broken);
     players.retain_mut(|p| {
         match p
-            .tick(world, seen.len())
+            .send_broken(&broken)
+            .and_then(|()| p.tick(world, seen.len()))
             .and_then(|()| p.sync_others(&seen))
         {
             Ok(()) => true,
@@ -552,9 +563,8 @@ mod tests {
         assert_eq!(r.next_int(16), 10);
     }
 
-    #[test]
-    fn weather_timers_count_down_and_toggle() {
-        let mut w = World {
+    fn world() -> World {
+        World {
             dir: PathBuf::new(),
             info: LevelInfo {
                 nbt: Nbt {
@@ -574,7 +584,93 @@ mod tests {
             raining: false,
             thunder_time: 0,
             thundering: false,
+            broken: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn broken_block_is_air_in_the_saved_chunk() {
+        // Chunk (-1, 0): stone at section 4 (y 64..80), with meta 5 in both nibbles of a byte.
+        let mut blocks = vec![1i8; 4096];
+        blocks[0] = 2;
+        // Open sky over the block that breaks (local x 1, z 2).
+        for y in 2..16 {
+            blocks[y << 8 | 2 << 4 | 1] = 0;
+        }
+        let section = Tag::Compound(vec![
+            ("Y".into(), Tag::Byte(4)),
+            ("Blocks".into(), Tag::ByteArray(blocks)),
+            ("Data".into(), Tag::ByteArray(vec![0x55; 2048])),
+            ("BlockLight".into(), Tag::ByteArray(vec![0; 2048])),
+            ("SkyLight".into(), Tag::ByteArray(vec![0; 2048])),
+        ]);
+        let tile = |x: i32| {
+            Tag::Compound(vec![
+                ("x".into(), Tag::Int(x)),
+                ("y".into(), Tag::Int(65)),
+                ("z".into(), Tag::Int(2)),
+            ])
         };
+        let level = vec![
+            ("Sections".into(), Tag::List(vec![section])),
+            ("TileEntities".into(), Tag::List(vec![tile(-15), tile(-14)])),
+        ];
+        let mut nbt = Vec::new();
+        Nbt {
+            name: String::new(),
+            root: vec![("Level".into(), Tag::Compound(level))],
+        }
+        .write(&mut nbt);
+        let mut region = Region::default();
+        region.set_chunk(31, 0, Some(crate::region::Chunk { timestamp: 7, nbt }));
+        let mut w = world();
+        w.regions.push((PathBuf::from("r.-1.0.mca"), region));
+        // World (-15, 65, 2) is chunk-local (1, 1, 2): index 0x121, the high nibble of its byte.
+        w.set_air([-15, 65, 2]).unwrap();
+        w.set_air([5, 65, 2]).unwrap(); // no stored chunk: nothing happens
+        let column = w.column(-1, 0).unwrap().unwrap();
+        let (_, data) = column.packet_data();
+        let state = |i: usize| u16::from_le_bytes([data[2 * i], data[2 * i + 1]]);
+        assert_eq!(state(0x121), 0, "the broken block is air with meta 0");
+        assert_eq!(state(0x120), 1 << 4 | 5, "the other nibble keeps its meta");
+        assert_eq!(state(0), 2 << 4 | 5);
+        let sky = |i: usize| data[8192 + 2048 + i / 2] >> ((i & 1) * 4) & 15;
+        assert_eq!(
+            sky(0x121),
+            15,
+            "the hole under open sky gets full sky light"
+        );
+        assert_eq!(sky(0x120), 0, "the other nibble keeps its light");
+        let raw = &w.regions[0].1.chunk(31, 0).unwrap().nbt;
+        let nbt = Nbt::read(&mut Reader::new(raw)).unwrap();
+        let Some(Tag::Compound(level)) = column::get(&nbt.root, "Level") else {
+            panic!("no Level");
+        };
+        assert_eq!(
+            column::get(level, "TileEntities"),
+            Some(&Tag::List(vec![tile(-14)])),
+            "only the tile entity of the broken block goes"
+        );
+    }
+
+    #[test]
+    fn broken_block_in_a_generated_flat_chunk_is_stored() {
+        let mut w = world();
+        w.info.set("generatorName", Tag::String("flat".into()));
+        // The grass at (40, 3, -40): chunk (2, -3) in region (0, -1).
+        assert_eq!(w.block_id([40, 3, -40]).unwrap(), 2);
+        w.set_air([40, 3, -40]).unwrap();
+        assert_eq!(w.regions.len(), 1);
+        assert!(w.regions[0].0.ends_with("region/r.0.-1.mca"));
+        assert!(w.regions[0].1.chunk(2, 29).is_some(), "the chunk is stored");
+        assert_eq!(w.block_id([40, 3, -40]).unwrap(), 0);
+        assert_eq!(w.block_id([41, 3, -40]).unwrap(), 2, "the rest stays grass");
+        assert_eq!(w.block_id([40, 0, -40]).unwrap(), 7);
+    }
+
+    #[test]
+    fn weather_timers_count_down_and_toggle() {
+        let mut w = world();
         w.tick();
         assert_eq!((w.rain_time, w.raining), (1, false));
         assert!(

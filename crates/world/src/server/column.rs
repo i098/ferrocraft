@@ -9,9 +9,14 @@ use ferrocraft_protocol::{
 };
 
 use super::{bad, LevelInfo, World};
+use crate::region::{Chunk, Region};
 
 pub(super) fn get<'a>(c: &'a Compound, key: &str) -> Option<&'a Tag> {
     c.iter().find(|(k, _)| k == key).map(|(_, t)| t)
+}
+
+fn get_mut<'a>(c: &'a mut Compound, key: &str) -> Option<&'a mut Tag> {
+    c.iter_mut().find(|(k, _)| k == key).map(|(_, t)| t)
 }
 
 /// One section of an Anvil chunk, as `ExtendedBlockStorage` holds it.
@@ -129,6 +134,67 @@ impl Column {
             biomes: vec![1; 256],
         }
     }
+
+    /// `AnvilChunkLoader.writeChunkToNBT` for chunk `x`, `z` with no entities, so a vanilla
+    /// client can open the saved world.
+    fn to_nbt(&self, x: i32, z: i32) -> Vec<u8> {
+        let half = |n: &[u16], f: fn(u16) -> u8| {
+            (0..2048)
+                .map(|i| (f(n[2 * i]) | f(n[2 * i + 1]) << 4) as i8)
+                .collect()
+        };
+        let bytes = |b: &[u8]| Tag::ByteArray(b.iter().map(|&v| v as i8).collect());
+        let sections = self
+            .sections
+            .iter()
+            .map(|s| {
+                let mut c = vec![
+                    ("Y".into(), Tag::Byte(s.y as i8)),
+                    (
+                        "Blocks".into(),
+                        Tag::ByteArray(s.blocks.iter().map(|b| (b >> 4) as u8 as i8).collect()),
+                    ),
+                    (
+                        "Data".into(),
+                        Tag::ByteArray(half(&s.blocks, |b| (b & 15) as u8)),
+                    ),
+                    ("BlockLight".into(), bytes(&s.block_light)),
+                    ("SkyLight".into(), bytes(&s.sky_light)),
+                ];
+                if s.blocks.iter().any(|b| b >> 12 != 0) {
+                    c.push((
+                        "Add".into(),
+                        Tag::ByteArray(half(&s.blocks, |b| (b >> 12) as u8)),
+                    ));
+                }
+                Tag::Compound(c)
+            })
+            .collect();
+        let height = (0..256)
+            .map(|i| self.top_block(i & 15, i >> 4).map_or(0, |y| y + 1))
+            .collect();
+        let level = vec![
+            ("xPos".into(), Tag::Int(x)),
+            ("zPos".into(), Tag::Int(z)),
+            ("LastUpdate".into(), Tag::Long(0)),
+            ("V".into(), Tag::Byte(1)),
+            ("LightPopulated".into(), Tag::Byte(1)),
+            ("TerrainPopulated".into(), Tag::Byte(1)),
+            ("InhabitedTime".into(), Tag::Long(0)),
+            ("Sections".into(), Tag::List(sections)),
+            ("Biomes".into(), bytes(&self.biomes)),
+            ("HeightMap".into(), Tag::IntArray(height)),
+            ("Entities".into(), Tag::List(Vec::new())),
+            ("TileEntities".into(), Tag::List(Vec::new())),
+        ];
+        let mut raw = Vec::new();
+        Nbt {
+            name: String::new(),
+            root: vec![("Level".into(), Tag::Compound(level))],
+        }
+        .write(&mut raw);
+        raw
+    }
 }
 
 impl LevelInfo {
@@ -144,20 +210,104 @@ impl LevelInfo {
 }
 
 impl World {
+    /// The index in `regions` of the region that holds chunk `x`, `z`.
+    fn region(&self, x: i32, z: i32) -> Option<usize> {
+        let name = format!("r.{}.{}.mca", x >> 5, z >> 5);
+        self.regions
+            .iter()
+            .position(|(p, _)| p.file_name().is_some_and(|n| n == name.as_str()))
+    }
+
     /// The chunk at chunk coordinates `x`, `z`: from its region, else generated.
     /// shortcut: only `flat` worlds generate; other types send no chunk until their
     /// `ChunkProviderGenerate` port lands. Generated chunks are not saved (deterministic).
     pub(super) fn column(&self, x: i32, z: i32) -> io::Result<Option<Column>> {
-        let name = format!("r.{}.{}.mca", x >> 5, z >> 5);
         let stored = self
-            .regions
-            .iter()
-            .find(|(p, _)| p.file_name().is_some_and(|n| n == name.as_str()))
-            .and_then(|(_, region)| region.chunk((x & 31) as usize, (z & 31) as usize))
+            .region(x, z)
+            .and_then(|r| {
+                self.regions[r]
+                    .1
+                    .chunk((x & 31) as usize, (z & 31) as usize)
+            })
             .map(|c| Column::parse(&c.nbt))
             .transpose()?;
         let flat = matches!(self.info.get("generatorName"), Some(Tag::String(s)) if s == "flat");
         Ok(stored.or_else(|| flat.then(Column::flat)))
+    }
+
+    /// The block id at `p`; 0 in a chunk that is not stored.
+    pub(super) fn block_id(&self, [x, y, z]: [i32; 3]) -> io::Result<u16> {
+        let Some(column) = self.column(x >> 4, z >> 4)? else {
+            return Ok(0);
+        };
+        Ok(column
+            .sections
+            .iter()
+            .find(|s| i32::from(s.y) == y >> 4)
+            .map_or(0, |s| {
+                s.blocks[((y & 15) << 8 | (z & 15) << 4 | (x & 15)) as usize] >> 4
+            }))
+    }
+
+    /// `World.setBlockToAir` on the stored Anvil NBT: the block id, meta and add nibbles, its
+    /// light, and the tile entity at the block. A generated chunk is stored first, so the break
+    /// is saved; a block in no chunk stays as it is.
+    pub(super) fn set_air(&mut self, [x, y, z]: [i32; 3]) -> io::Result<()> {
+        let (cx, cz) = (x >> 4, z >> 4);
+        let (rx, rz) = ((cx & 31) as usize, (cz & 31) as usize);
+        let stored = self
+            .region(cx, cz)
+            .filter(|&r| self.regions[r].1.chunk(rx, rz).is_some());
+        let r = match stored {
+            Some(r) => r,
+            None => {
+                let Some(column) = self.column(cx, cz)? else {
+                    return Ok(());
+                };
+                let r = self.region(cx, cz).unwrap_or_else(|| {
+                    let name = format!("r.{}.{}.mca", cx >> 5, cz >> 5);
+                    let path = self.dir.join("region").join(name);
+                    self.regions.push((path, Region::default()));
+                    self.regions.len() - 1
+                });
+                let nbt = column.to_nbt(cx, cz);
+                let chunk = Chunk { timestamp: 0, nbt };
+                self.regions[r].1.set_chunk(rx, rz, Some(chunk));
+                r
+            }
+        };
+        let region = &mut self.regions[r].1;
+        let Some(chunk) = region.chunk(rx, rz) else {
+            return Ok(());
+        };
+        let timestamp = chunk.timestamp;
+        let mut nbt =
+            Nbt::read(&mut Reader::new(&chunk.nbt)).map_err(|e| bad(format!("chunk: {e:?}")))?;
+        let Some(Tag::Compound(level)) = get_mut(&mut nbt.root, "Level") else {
+            return Err(bad("chunk: no Level compound".into()));
+        };
+        if let Some(Tag::List(sections)) = get_mut(level, "Sections") {
+            clear(sections, [x & 15, y, z & 15]);
+        }
+        if let Some(Tag::List(tiles)) = get_mut(level, "TileEntities") {
+            let at = |c: &Compound| {
+                [("x", x), ("y", y), ("z", z)]
+                    .iter()
+                    .all(|&(k, v)| matches!(get(c, k), Some(Tag::Int(n)) if *n == v))
+            };
+            tiles.retain(|t| !matches!(t, Tag::Compound(c) if at(c)));
+        }
+        let mut raw = Vec::new();
+        nbt.write(&mut raw);
+        region.set_chunk(
+            rx,
+            rz,
+            Some(Chunk {
+                timestamp,
+                nbt: raw,
+            }),
+        );
+        Ok(())
     }
 
     pub(super) fn top_block(&self, x: i32, z: i32) -> Option<i32> {
@@ -165,6 +315,82 @@ impl World {
             .ok()
             .flatten()?
             .top_block((x & 15) as usize, (z & 15) as usize)
+    }
+}
+
+fn is_y(c: &Compound, sy: i32) -> bool {
+    matches!(get(c, "Y"), Some(Tag::Byte(v)) if i32::from(*v) == sy)
+}
+
+/// The section compound of `Y` = `sy`.
+fn section(sections: &[Tag], sy: i32) -> Option<&Compound> {
+    sections.iter().find_map(|s| match s {
+        Tag::Compound(c) if is_y(c, sy) => Some(c),
+        _ => None,
+    })
+}
+
+/// The `Blocks` byte or a light nibble (`key`) at chunk-local `p`; `None` in a missing section.
+fn value(sections: &[Tag], key: &str, [x, y, z]: [i32; 3]) -> Option<u8> {
+    let i = (y & 15) << 8 | z << 4 | x;
+    match get(section(sections, y >> 4)?, key)? {
+        Tag::ByteArray(b) if key == "Blocks" => b.get(i as usize).map(|&v| v as u8),
+        Tag::ByteArray(b) => b
+            .get(i as usize >> 1)
+            .map(|&v| (v as u8) >> ((i & 1) * 4) & 15),
+        _ => None,
+    }
+}
+
+/// Air at chunk-local `p`: id, meta and add 0, then `World.checkLight` for its own cell: sky light
+/// 15 under open sky, else one less than the brightest neighbour, for both sky and block light.
+// shortcut: one cell only, neighbours in other chunks are not read and the light does not spread
+// further; port `World.checkLightFor` when the server changes more than single blocks.
+fn clear(sections: &mut [Tag], p: [i32; 3]) {
+    let [x, y, z] = p;
+    let open = (y + 1..256).all(|yy| value(sections, "Blocks", [x, yy, z]).unwrap_or(0) == 0);
+    let near = |key: &str, missing: u8| {
+        [
+            [1, 0, 0],
+            [-1, 0, 0],
+            [0, 1, 0],
+            [0, -1, 0],
+            [0, 0, 1],
+            [0, 0, -1],
+        ]
+        .iter()
+        .map(|d| [x + d[0], y + d[1], z + d[2]])
+        .filter(|q| (0..16).contains(&q[0]) && (0..16).contains(&q[2]) && (0..256).contains(&q[1]))
+        .map(|q| value(sections, key, q).unwrap_or(missing))
+        .max()
+        .unwrap_or(0)
+        .saturating_sub(1)
+    };
+    let sky = if open { 15 } else { near("SkyLight", 15) };
+    let block = near("BlockLight", 0);
+    let i = ((y & 15) << 8 | z << 4 | x) as usize;
+    let shift = (i & 1) * 4;
+    for s in sections.iter_mut() {
+        let Tag::Compound(s) = s else { continue };
+        if !is_y(s, y >> 4) {
+            continue;
+        }
+        for (key, tag) in s.iter_mut() {
+            let Tag::ByteArray(b) = tag else { continue };
+            let v = match key.as_str() {
+                "Blocks" if b.len() == 4096 => {
+                    b[i] = 0;
+                    continue;
+                }
+                "Data" | "Add" => 0,
+                "SkyLight" => sky,
+                "BlockLight" => block,
+                _ => continue,
+            };
+            if let Some(byte) = b.get_mut(i >> 1) {
+                *byte = ((*byte as u8) & !(15 << shift) | v << shift) as i8;
+            }
+        }
     }
 }
 

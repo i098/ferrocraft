@@ -5054,6 +5054,7 @@ name = "world"
 version = "0.1.0"
 dependencies = [
  "ferrocraft-protocol",
+ "flate2",
  "md5",
  "oracle",
 ]

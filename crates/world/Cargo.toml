@@ -10,5 +10,6 @@ description = "Minecraft 1.8.9 world and entity behavior ported from vanilla (pl
 oracle = { path = "../oracle" }
 
 [dependencies]
+flate2 = "1"
 md5 = "0.8"
 ferrocraft-protocol = { path = "../protocol" }

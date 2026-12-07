@@ -75,6 +75,7 @@ impl App {
             UiEffect::OpenUrl(url) => open_url(&url),
             UiEffect::SuperSecret => self.super_secret(),
             UiEffect::ResourcesChanged => self.refresh_resources(),
+            UiEffect::OpenToLan { game_type } => self.open_to_lan(game_type),
             UiEffect::ServerPackAnswer {
                 url,
                 hash,

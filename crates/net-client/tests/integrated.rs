@@ -178,3 +178,72 @@ fn pause_stops_the_clock_and_saves_the_player_position() {
     assert_eq!(day(&later), day(&first));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Polls until `done` holds for the events so far, for at most 10 s.
+fn poll_until(s: &mut Session, done: impl Fn(&[NetEvent]) -> bool) -> Vec<NetEvent> {
+    let (mut log, end) = (Vec::new(), Instant::now() + Duration::from_secs(10));
+    while !done(&log) {
+        assert!(Instant::now() < end, "timed out; got {log:?}");
+        log.extend(s.poll());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    log
+}
+
+fn spawned(log: &[NetEvent]) -> Option<i32> {
+    log.iter().find_map(|e| match e {
+        NetEvent::Entity(world::entities::EntityEvent::SpawnPlayer { id, .. }) => Some(*id),
+        _ => None,
+    })
+}
+
+#[test]
+fn lan_guest_joins_over_tcp_and_the_players_see_each_other() {
+    let dir = std::env::temp_dir().join(format!("fc-integrated-lan-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    make_world(&dir, vec![("LevelName".into(), Tag::String("Lan".into()))]);
+    let mut server = Server::start(&dir).expect("load");
+    let mut host =
+        Session::connect_local(server.connect(1).unwrap(), "Host", "vanilla").expect("login");
+    poll_until(&mut host, |l| {
+        l.iter()
+            .any(|e| matches!(e, NetEvent::PlayerPosLook { .. }))
+    });
+    assert!(!server.is_public());
+    let port = server.open_to_lan("Host", 3, 1).expect("open to LAN");
+    assert!(server.is_public());
+    let mut guest = Session::connect(&format!("127.0.0.1:{port}"), "Guest", None).expect("join");
+    let log = poll_until(&mut guest, |l| spawned(l).is_some());
+    assert!(
+        matches!(
+            log[0],
+            NetEvent::JoinGame {
+                gamemode: 3,
+                entity_id: 2,
+                ..
+            }
+        ),
+        "the guest gets the LAN game type: {:?}",
+        log[0]
+    );
+    assert_eq!(spawned(&log), Some(1), "the guest sees the host");
+    let log = poll_until(&mut host, |l| spawned(l).is_some());
+    assert_eq!(spawned(&log), Some(2), "the host sees the guest");
+    guest
+        .send_position_look(3.5, 66.0, 4.5, 0.0, 0.0, false)
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    drop((host, guest));
+    server.stop().expect("save");
+    let uuid = "playerdata/404198aa-cc64-3021-9fdf-8766c0d0096c.dat";
+    let mut raw = Vec::new();
+    GzDecoder::new(&std::fs::read(dir.join(uuid)).expect("guest saved")[..])
+        .read_to_end(&mut raw)
+        .unwrap();
+    let guest = Nbt::read(&mut Reader::new(&raw)).unwrap().root;
+    assert!(
+        matches!(get(&guest, "Pos"), Some(Tag::List(l)) if l.first() == Some(&Tag::Double(3.5)))
+    );
+    assert!(matches!(get(&guest, "playerGameType"), Some(Tag::Int(3))));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

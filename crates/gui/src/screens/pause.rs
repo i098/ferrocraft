@@ -1,8 +1,9 @@
 //! `GuiIngameMenu`, the Escape menu.
 
 use super::{
-    button, centered, default_background, dirt, draw_buttons, press, release_all, Achievements,
-    Button, Canvas, Ctx, Effect, Mods, Multiplayer, Nav, Options, Screen, Stats, Title, WHITE,
+    button, centered, default_background, dirt, draw_buttons, press, release_all,
+    share_to_lan::ShareToLan, Achievements, Button, Canvas, Ctx, Effect, Mods, Multiplayer, Nav,
+    Options, Screen, Stats, Title, WHITE,
 };
 
 const OPTIONS: i32 = 0;
@@ -16,13 +17,16 @@ const LAN: i32 = 7;
 pub struct Pause {
     /// `Minecraft.isIntegratedServerRunning`.
     singleplayer: bool,
+    /// `IntegratedServer.getPublic`: the world is open to LAN.
+    lan_open: bool,
     buttons: Vec<Button>,
 }
 
 impl Pause {
-    pub fn new(singleplayer: bool) -> Pause {
+    pub fn new(singleplayer: bool, lan_open: bool) -> Pause {
         Pause {
             singleplayer,
+            lan_open,
             buttons: Vec::new(),
         }
     }
@@ -78,8 +82,7 @@ impl Screen for Pause {
                 ctx.tr("gui.stats"),
             ),
         ];
-        // shortcut: LAN needs singleplayer, so the button stays disabled.
-        button(&mut self.buttons, LAN).enabled = false;
+        button(&mut self.buttons, LAN).enabled = self.singleplayer && !self.lan_open;
     }
 
     fn draw(&mut self, c: &mut dyn Canvas, mx: i32, my: i32, ctx: &mut Ctx) {
@@ -91,6 +94,7 @@ impl Screen for Pause {
     fn click(&mut self, x: i32, y: i32, mb: i32, ctx: &mut Ctx) -> Option<Nav> {
         match press(&mut self.buttons, x, y, mb, ctx)? {
             OPTIONS => Some(Nav::Child(Box::new(|me| Box::new(Options::new(me))))),
+            LAN => Some(Nav::Child(Box::new(|me| Box::new(ShareToLan::new(me))))),
             DISCONNECT if self.singleplayer => Some(Nav::Open(Box::new(Leaving::default()))),
             DISCONNECT => {
                 ctx.effects.push(Effect::Disconnect);

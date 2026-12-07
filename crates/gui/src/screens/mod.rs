@@ -18,6 +18,7 @@ mod pack_prompt;
 mod packs;
 mod pause;
 mod select_world;
+mod share_to_lan;
 mod sign;
 mod snooper;
 mod stat_format;
@@ -176,6 +177,10 @@ pub enum Effect {
         hash: String,
         accepted: bool,
     },
+    /// `IntegratedServer.shareToLAN`: open the singleplayer world to LAN players with this game
+    /// type (`WorldSettings.GameType` id), then print the result in the chat. The server has no
+    /// commands yet, so "Allow Cheats" changes nothing.
+    OpenToLan { game_type: i32 },
 }
 
 /// Localized text, `I18n`/`LanguageMap`/`LanguageManager`, and the title splashes.

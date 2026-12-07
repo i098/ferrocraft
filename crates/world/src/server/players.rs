@@ -4,21 +4,26 @@
 //! send and unload of `PlayerManager`.
 
 use std::{
-    collections::HashSet,
-    io,
+    collections::{HashMap, HashSet},
+    fs,
+    io::{self, Read, Write},
     sync::mpsc::{Receiver, Sender, TryRecvError},
 };
 
 use ferrocraft_protocol::{
     frame::{FrameDecoder, FrameEncoder},
     handshake, login,
-    nbt::Tag,
+    nbt::{Compound, Nbt, Tag},
     play::serverbound as sb,
-    Error, PacketSet,
+    Error, PacketSet, Reader, Wire,
 };
+use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 
 mod chunks;
 mod join;
+mod others;
+
+pub(super) use others::Seen;
 
 use super::{bad, set, World};
 
@@ -44,11 +49,20 @@ pub(super) struct Player {
     state: State,
     /// The client's render distance, as `IntegratedServer` uses `renderDistanceChunks`.
     view: i32,
+    /// The entity id, unique on the server; set when the server takes the player in.
+    pub(super) eid: i32,
+    name: String,
+    uuid: u128,
+    /// `None` for the host; for a LAN guest, the game type that `shareToLAN` chose.
+    guest: Option<i32>,
+    game_type: i32,
     pos: [f64; 3],
     /// Yaw and pitch.
     look: (f32, f32),
     center: Option<(i32, i32)>,
     sent: HashSet<(i32, i32)>,
+    /// The players this client knows, by entity id (itself too, for the player list).
+    others: HashMap<i32, Seen>,
 }
 
 impl Player {
@@ -61,10 +75,29 @@ impl Player {
             state: State::Handshake,
             // `PlayerManager` clamps the view distance to 3..=32.
             view: view.clamp(3, 32),
+            eid: 0,
+            name: String::new(),
+            uuid: 0,
+            guest: None,
+            game_type: 0,
             pos: [0.0; 3],
             look: (0.0, 0.0),
             center: None,
             sent: HashSet::new(),
+            others: HashMap::new(),
+        }
+    }
+
+    /// A LAN client, which joins with the game type of `shareToLAN`.
+    pub(super) fn guest(
+        tx: Sender<Vec<u8>>,
+        rx: Receiver<Vec<u8>>,
+        view: i32,
+        game_type: i32,
+    ) -> Self {
+        Self {
+            guest: Some(game_type),
+            ..Self::new(tx, rx, view)
         }
     }
 
@@ -130,20 +163,30 @@ impl Player {
         Ok(())
     }
 
-    /// `ServerConfigurationManager.writePlayerData` of the host: `Pos` and `Rotation` into
-    /// `Data.Player` of level.dat (until Open to LAN, the host is the only player). A world without
-    /// one gets a new compound; vanilla reads its missing tags as defaults (full health, empty
-    /// inventory, the world's game type).
+    /// `ServerConfigurationManager.writePlayerData`: the host goes to `Data.Player` of level.dat,
+    /// a LAN guest to `playerdata/<uuid>.dat`. A world without them gets new compounds; vanilla
+    /// reads the missing tags as defaults (full health, empty inventory).
     pub(super) fn save(&self, world: &mut World) {
         if !matches!(self.state, State::Play) {
+            return;
+        }
+        if self.guest.is_some() {
+            let mut p = Vec::new();
+            self.write_pose(&mut p);
+            if let Err(e) = self.write_guest(world, p) {
+                eprintln!("Couldn't save the player {}: {e}", self.name);
+            }
             return;
         }
         if world.info.get("Player").is_none() {
             world.info.set("Player", Tag::Compound(Vec::new()));
         }
-        let Some(Tag::Compound(p)) = world.info.get_mut("Player") else {
-            return;
-        };
+        if let Some(Tag::Compound(p)) = world.info.get_mut("Player") {
+            self.write_pose(p);
+        }
+    }
+
+    fn write_pose(&self, p: &mut Compound) {
         set(p, "Pos", Tag::List(self.pos.map(Tag::Double).to_vec()));
         let (yaw, pitch) = self.look;
         set(
@@ -151,6 +194,41 @@ impl Player {
             "Rotation",
             Tag::List(vec![Tag::Float(yaw), Tag::Float(pitch)]),
         );
+        set(p, "playerGameType", Tag::Int(self.game_type));
+    }
+
+    fn guest_file(&self, world: &World) -> std::path::PathBuf {
+        world
+            .dir
+            .join("playerdata")
+            .join(format!("{}.dat", join::uuid_string(self.uuid)))
+    }
+
+    /// `SaveHandler.writePlayerData`: keeps the tags of an older file and replaces the pose.
+    fn write_guest(&self, world: &World, pose: Compound) -> io::Result<()> {
+        let mut root = self.read_guest(world).unwrap_or_default();
+        for (k, t) in pose {
+            set(&mut root, &k, t);
+        }
+        let mut raw = Vec::new();
+        Nbt {
+            name: String::new(),
+            root,
+        }
+        .write(&mut raw);
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(&raw)?;
+        let dir = world.dir.join("playerdata");
+        fs::create_dir_all(&dir)?;
+        fs::write(self.guest_file(world), enc.finish()?)
+    }
+
+    /// `SaveHandler.readPlayerData` of a LAN guest; `None` for a new player or a bad file.
+    fn read_guest(&self, world: &World) -> Option<Compound> {
+        let gz = fs::read(self.guest_file(world)).ok()?;
+        let mut raw = Vec::new();
+        GzDecoder::new(gz.as_slice()).read_to_end(&mut raw).ok()?;
+        Nbt::read(&mut Reader::new(&raw)).ok().map(|n| n.root)
     }
 
     fn send(&mut self, packet: &impl PacketSet) -> io::Result<()> {

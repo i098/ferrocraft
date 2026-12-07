@@ -341,7 +341,8 @@ impl App {
         let Some(s) = &self.integrated else {
             return false;
         };
-        let paused = self.ui.in_world && self.ui.pauses();
+        // A world open to LAN never pauses (`!integratedServer.getPublic()`).
+        let paused = self.ui.in_world && self.ui.pauses() && !s.is_public();
         s.set_paused(paused);
         paused
     }
@@ -1497,9 +1498,9 @@ impl App {
     fn open_pause(&mut self) {
         if !self.ui.is_open() && self.container.is_none() {
             let m = metrics!(self);
-            let q = self
-                .ui
-                .open(&m, boxed(Pause::new(self.integrated.is_some())));
+            let lan_open = self.integrated.as_ref().is_some_and(|s| s.is_public());
+            let pause = Pause::new(self.integrated.is_some(), lan_open);
+            let q = self.ui.open(&m, boxed(pause));
             self.run_effects(q);
         }
     }

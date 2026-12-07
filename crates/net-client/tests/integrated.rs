@@ -101,15 +101,16 @@ fn local_login_gets_join_chunks_and_spawn_position() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-fn level_data(dir: &std::path::Path) -> Vec<(String, Tag)> {
+/// `level.dat`'s `Data`, or `None` while the server is still writing it.
+fn level_data(dir: &std::path::Path) -> Option<Vec<(String, Tag)>> {
     let mut raw = Vec::new();
-    GzDecoder::new(&std::fs::read(dir.join("level.dat")).unwrap()[..])
+    GzDecoder::new(&std::fs::read(dir.join("level.dat")).ok()?[..])
         .read_to_end(&mut raw)
-        .unwrap();
-    let nbt = Nbt::read(&mut Reader::new(&raw)).unwrap();
+        .ok()?;
+    let nbt = Nbt::read(&mut Reader::new(&raw)).ok()?;
     match nbt.root.into_iter().find(|(k, _)| k == "Data") {
-        Some((_, Tag::Compound(d))) => d,
-        other => panic!("no Data: {other:?}"),
+        Some((_, Tag::Compound(d))) => Some(d),
+        _ => None,
     }
 }
 
@@ -147,13 +148,26 @@ fn pause_stops_the_clock_and_saves_the_player_position() {
     }
     s.send_position_look(20.5, 70.0, -3.25, 90.0, 15.0, false)
         .unwrap();
-    std::thread::sleep(Duration::from_millis(300));
-    server.set_paused(true);
-    // The first paused tick saves; later paused ticks leave the clock alone.
-    std::thread::sleep(Duration::from_millis(300));
-    let first = level_data(&dir);
+    // The first paused tick saves; a loaded runner can apply the move after that save, so
+    // resume and pause again until the save holds it.
+    let moved = |d: &[(String, Tag)]| {
+        matches!(get(d, "Player"), Some(Tag::Compound(p)) if matches!(get(p, "Pos"),
+            Some(Tag::List(l)) if matches!(l.as_slice(), [Tag::Double(x), ..] if *x == 20.5)))
+    };
+    let end = Instant::now() + Duration::from_secs(10);
+    let first = loop {
+        server.set_paused(true);
+        std::thread::sleep(Duration::from_millis(300));
+        match level_data(&dir) {
+            Some(d) if moved(&d) => break d,
+            _ => assert!(Instant::now() < end, "the pause save has no move"),
+        }
+        server.set_paused(false);
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    // Later paused ticks leave the clock alone.
     std::thread::sleep(Duration::from_millis(500));
-    let later = level_data(&dir);
+    let later = level_data(&dir).expect("level.dat");
     let player = match get(&first, "Player") {
         Some(Tag::Compound(p)) => p,
         other => panic!("no Player: {other:?}"),

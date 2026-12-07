@@ -39,13 +39,12 @@ fn stack(seed: i64, world_type: WorldType) -> (Rc<Layer>, Rc<Layer>) {
     ] {
         g = l(base, op, &g);
     }
-    let g = magnify(1000, g, 0);
     let biome_size = if world_type == WorldType::LargeBiomes {
         6
     } else {
         4
     };
-    let river_init = l(100, Op::RiverInit, &magnify(1000, g.clone(), 0));
+    let river_init = l(100, Op::RiverInit, &g);
     let biomes = l(
         1000,
         Op::BiomeEdge,

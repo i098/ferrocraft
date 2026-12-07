@@ -2,7 +2,7 @@
 //! (`AnvilChunkLoader.readChunkEntity`) and the items that broken blocks drop
 //! (`Block.dropBlockAsItem`). `EntityTracker` sends each one to the clients in its range.
 //!
-//! shortcut: mobs do not tick (no AI), items only fall and are not picked up or saved, and only
+//! shortcut: mobs do not tick (no AI), items only fall and are not saved, and only
 //! mobs with a 1.8.9 network type id load; port `WorldServer.updateEntities` next.
 
 use ferrocraft_protocol::{
@@ -16,7 +16,7 @@ use super::column::get;
 use super::players::{angle, fixed};
 use super::World;
 use crate::entities::mob_id;
-use crate::inventory::items::id_by_key;
+use crate::inventory::{items::id_by_key, Inventory};
 
 pub(super) struct Entity {
     pub(super) eid: i32,
@@ -25,6 +25,8 @@ pub(super) struct Entity {
     motion: [f64; 3],
     /// Yaw and pitch.
     look: (f32, f32),
+    /// `EntityItem.delayBeforeCanPickup`: ticks until a player can take the item; 32767 never.
+    pickup_delay: i16,
 }
 
 enum Kind {
@@ -97,7 +99,35 @@ impl Entity {
                 look.first().copied().unwrap_or(0.0) as f32,
                 look.get(1).copied().unwrap_or(0.0) as f32,
             ),
+            pickup_delay: match get(c, "PickupDelay") {
+                Some(Tag::Short(d)) => *d,
+                _ => 0,
+            },
         })
+    }
+
+    /// `EntityPlayer.collideWithPlayer` reach: the player box (0.6 by 1.8 at `p`) grown by
+    /// 1.0, 0.5 and 1.0 meets the 0.25 item box (`AxisAlignedBB.intersectsWith` is strict).
+    pub(super) fn ready_near(&self, [px, py, pz]: [f64; 3]) -> bool {
+        let [x, y, z] = self.pos;
+        matches!(&self.kind, Kind::Item(s) if s.count > 0)
+            && self.pickup_delay == 0
+            && (x - px).abs() < 1.425
+            && (z - pz).abs() < 1.425
+            && y + 0.25 > py - 0.5
+            && y < py + 2.3
+    }
+
+    /// `EntityItem.onCollideWithPlayer`: moves what fits of the stack into `inv`. True when the
+    /// player took some; an emptied item goes at the next entity tick.
+    pub(super) fn give(&mut self, inv: &mut Inventory) -> bool {
+        let Kind::Item(stack) = &mut self.kind else {
+            return false;
+        };
+        let left = inv.add_to_inventory(stack.clone());
+        let took = left < stack.count;
+        stack.count = left;
+        took
     }
 }
 
@@ -290,7 +320,21 @@ impl World {
             pos,
             motion,
             look,
+            // `Block.spawnAsEntity`: `setDefaultPickupDelay`.
+            pickup_delay: 10,
         });
+    }
+
+    /// The start of `EntityItem.onUpdate`: items that players emptied go, and the pickup delay
+    /// counts down.
+    fn age_items(&mut self) {
+        self.entities
+            .retain(|e| !matches!(&e.kind, Kind::Item(s) if s.count <= 0));
+        for e in &mut self.entities {
+            if e.pickup_delay > 0 && e.pickup_delay != 32767 {
+                e.pickup_delay -= 1;
+            }
+        }
     }
 
     /// `EntityItem.onUpdate`: gravity 0.04, air drag 0.98 and ground friction 0.588; an item
@@ -298,6 +342,7 @@ impl World {
     /// shortcut: the item is a point, not a 0.25 box, and a block of hardness 0 (grass plants,
     /// flowers, torches) does not stop it.
     pub(super) fn tick_entities(&mut self) -> Vec<(i32, cb::Packet)> {
+        self.age_items();
         let mut moved = Vec::new();
         for i in 0..self.entities.len() {
             let e = &self.entities[i];

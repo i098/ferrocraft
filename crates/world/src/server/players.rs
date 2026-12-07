@@ -23,10 +23,12 @@ mod chunks;
 mod dig;
 mod join;
 mod others;
+mod pickup;
 
 pub(super) use others::{angle, fixed, Seen};
 
 use super::{bad, set, World};
+use crate::inventory::Inventory;
 
 /// The client ends of a local connection. Each message is one encoded frame; an empty message
 /// closes the connection.
@@ -72,6 +74,10 @@ pub(super) struct Player {
     tracked: HashSet<i32>,
     /// The players this client knows, by entity id (itself too, for the player list).
     others: HashMap<i32, Seen>,
+    /// Window 0 of `InventoryPlayer`, for the items the player picks up.
+    /// shortcut: starts empty and ignores the client's clicks, and is not saved; read and
+    /// write the `Inventory` tag when the server handles window clicks.
+    inventory: Inventory,
 }
 
 impl Player {
@@ -96,6 +102,7 @@ impl Player {
             sent: HashSet::new(),
             tracked: HashSet::new(),
             others: HashMap::new(),
+            inventory: Inventory::default(),
         }
     }
 

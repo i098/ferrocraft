@@ -751,7 +751,8 @@ impl Inventory {
     }
 
     /// `InventoryPlayer.addItemStackToInventory`: fill matching stacks, then empty slots.
-    fn add_to_inventory(&mut self, mut s: ItemStack) {
+    /// Returns the count that did not fit.
+    pub fn add_to_inventory(&mut self, mut s: ItemStack) -> i8 {
         if stackable(&s) {
             for j in (36..45).chain(9..36) {
                 if let Some(t) = self.player[j].as_mut() {
@@ -765,14 +766,18 @@ impl Inventory {
                         t.count += room as i8;
                         s.count -= room as i8;
                         if s.count == 0 {
-                            return;
+                            return 0;
                         }
                     }
                 }
             }
         }
-        if let Some(j) = self.first_empty() {
-            self.player[j] = Some(s);
+        match self.first_empty() {
+            Some(j) => {
+                self.player[j] = Some(s);
+                0
+            }
+            None => s.count,
         }
     }
 

@@ -84,6 +84,8 @@ pub struct App {
     /// `EntityPlayer.getUUID` of the session profile: fixed for the run, so no frame hashes it.
     session_uuid: u128,
     link: Link,
+    /// The integrated server of the singleplayer world, while one is open.
+    integrated: Option<world::server::Server>,
     game: Game,
     input: InputState,
     window: Option<Arc<Window>>,
@@ -216,6 +218,7 @@ impl App {
             skins: PlayerSkins::new(&args.game_dir),
             input: InputState::new(ui.settings.mouse_sensitivity),
             link: Link::Offline,
+            integrated: None,
             game: Game::new(),
             window: None,
             x11_focus: crate::x11_focus::FocusFallback::new(),
@@ -1736,6 +1739,7 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => {
                 crate::log::line("window close requested");
+                self.stop_integrated();
                 el.exit();
             }
             WindowEvent::Resized(s) => {

@@ -143,6 +143,9 @@ pub enum Effect {
     Sound(&'static str),
     /// Start a login to `host:port` (`GuiConnecting`); report back with [`Screens::connect_failed`] or [`Screens::joined`].
     Connect { host: String, port: u16 },
+    /// Start the integrated server on `saves/<folder>` and log in through its local channel
+    /// (`Minecraft.launchIntegratedServer`); reported back like [`Effect::Connect`].
+    PlayWorld { folder: String },
     /// The Cancel button on the connecting screen.
     CancelConnect,
     /// Leave the server (`theWorld.sendQuittingDisconnectingPacket`).

@@ -1,5 +1,6 @@
 //! `GuiSelectWorld` with its world list, and `GuiRenameWorld`.
 
+use super::connecting::Connecting;
 use super::create_world::CreateWorld;
 use super::{
     centered, default_background, draw_buttons, key, press, release_all, text, Button, Canvas, Ctx,
@@ -65,14 +66,13 @@ impl SelectWorld {
     }
 
     /// `List.elementClicked`: a selection enables the buttons that act on one world.
-    /// shortcut: Play needs the integrated server (#1027 step 4) and Re-Create is not built, so
-    /// both stay disabled; vanilla enables them here too.
+    /// shortcut: Re-Create is not built, so it stays disabled; vanilla enables it here too.
     fn update_buttons(&mut self) {
         let one = self.selected.is_some();
         for b in &mut self.buttons {
             b.enabled = match b.id {
                 CANCEL | CREATE => true,
-                RENAME | DELETE => one,
+                SELECT | RENAME | DELETE => one,
                 _ => false,
             };
         }
@@ -83,6 +83,12 @@ impl SelectWorld {
         match id {
             CANCEL => self.parent.take().map(Nav::Open),
             CREATE => Some(Nav::Child(Box::new(|p| Box::new(CreateWorld::new(p))))),
+            SELECT => {
+                let folder = sel?.folder.clone();
+                Some(Nav::Child(Box::new(move |p| {
+                    Box::new(Connecting::world(p, folder))
+                })))
+            }
             RENAME => {
                 let s = sel?.clone();
                 Some(Nav::Child(Box::new(move |p| {

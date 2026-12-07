@@ -534,7 +534,8 @@ impl Mesher<'_> {
     }
 
     /// `grass_side_overlay` over the side of a grass block, tinted by the biome (vanilla's second model layer).
-    /// It sits a hair outside the side so the depth test keeps it above the untinted texture.
+    /// It shares the side's exact positions and comes after it, so the `LessEqual` depth test keeps it on top at any
+    /// distance; an outward offset loses to depth precision far away and shows the untinted side.
     fn grass_overlay(
         &mut self,
         l: &Look,
@@ -549,9 +550,6 @@ impl Mesher<'_> {
             let shade = v.color[0];
             v.color = [tint[0] * shade, tint[1] * shade, tint[2] * shade, 1.0];
             v.uv = self.atlas.uv("grass_side_overlay", face_uv(f, c));
-            for (p, d) in v.pos.iter_mut().zip(DIRS[f]) {
-                *p += d as f32 * 0.001;
-            }
         }
         self.push_quad(Pass::Opaque, verts, flip);
     }

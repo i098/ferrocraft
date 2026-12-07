@@ -103,14 +103,15 @@ fn sprite(c: &mut dyn Canvas, x: i32, y: i32, u: i32, v: i32) {
     c.blit(STATS_ICONS, x as f32, y as f32, 18.0, 18.0, uv, 0xffff_ffff);
 }
 
-/// `GuiStats.drawItemSprite`: the slot frame and the item in it.
-fn item_icon(c: &mut dyn Canvas, x: i32, y: i32, id: u16, ctx: &Ctx) {
+/// `GuiStats.drawItemSprite` (and the same slot of `GuiCreateFlatWorld` and `GuiFlatPresets`): the
+/// slot frame and the item `(id, damage)` in it, if any.
+pub(super) fn item_icon(c: &mut dyn Canvas, x: i32, y: i32, item: Option<(i16, i16)>, ctx: &Ctx) {
     sprite(c, x + 1, y + 1, 0, 0);
-    if let Some(icons) = ctx.icons {
+    if let (Some(icons), Some((id, damage))) = (ctx.icons, item) {
         let stack = ItemStack {
-            id: id as i16,
+            id,
             count: 1,
-            damage: 0,
+            damage,
             nbt: None,
         };
         icons.draw(c, &stack, x + 2, y + 2);
@@ -212,7 +213,7 @@ impl Table {
     /// `renderEntry`: the item icon and its three counters.
     pub fn draw_row(&self, c: &mut dyn Canvas, i: usize, x: i32, y: i32, ctx: &Ctx) {
         let id = self.entries[i];
-        item_icon(c, x + 40, y, id, ctx);
+        item_icon(c, x + 40, y, Some((id as i16, 0)), ctx);
         for (n, off) in COLUMN_X.into_iter().enumerate() {
             let value = if n == 2 {
                 Some(own(ctx.stats, self.cols, id))

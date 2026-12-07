@@ -388,30 +388,13 @@ fn run(
         last = now;
         while behind > TICK_MS {
             behind -= TICK_MS;
-            // `IntegratedServer.tick`: a paused game skips the tick; the first paused tick saves.
-            let now_paused = paused.load(Ordering::Acquire);
-            if now_paused && !was_paused {
-                if let Err(e) = save(world, &players) {
-                    eprintln!("Couldn't save the world on pause: {e}");
-                }
-            }
-            was_paused = now_paused;
-            if now_paused {
+            if skip_paused(world, &players, paused, &mut was_paused) {
                 continue;
             }
             let t = Instant::now();
             world.tick();
             players.extend(joins.try_iter());
-            // `NetworkSystem.networkTick`: a failed connection drops only that player, and
-            // `playerLoggedOut` keeps its position for the next save.
-            players.retain_mut(|p| match p.tick(world) {
-                Ok(()) => true,
-                Err(e) => {
-                    eprintln!("A player lost connection: {e}");
-                    p.save(world);
-                    false
-                }
-            });
+            network_tick(world, &mut players);
             ticks += 1;
             max_tick = max_tick.max(t.elapsed());
         }
@@ -436,6 +419,31 @@ fn run(
         start_time,
         end_time: world.day_time,
     })
+}
+
+/// `IntegratedServer.tick`: a paused game skips the tick; the first paused tick saves.
+fn skip_paused(world: &mut World, players: &[Player], paused: &AtomicBool, was: &mut bool) -> bool {
+    let now = paused.load(Ordering::Acquire);
+    if now && !*was {
+        if let Err(e) = save(world, players) {
+            eprintln!("Couldn't save the world on pause: {e}");
+        }
+    }
+    *was = now;
+    now
+}
+
+/// `NetworkSystem.networkTick`: a failed connection drops only that player, and
+/// `playerLoggedOut` keeps its position for the next save.
+fn network_tick(world: &mut World, players: &mut Vec<Player>) {
+    players.retain_mut(|p| match p.tick(world) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("A player lost connection: {e}");
+            p.save(world);
+            false
+        }
+    });
 }
 
 /// `saveAllPlayerData`, then `saveAllWorlds`.

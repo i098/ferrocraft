@@ -109,18 +109,23 @@ impl Player {
                     return Err(bad("encryption on a local channel".into()))
                 }
             },
-            State::Play => match sb::Packet::decode(frame) {
-                Ok(sb::Packet::PlayerPosition(p)) => self.pos = [p.x, p.y, p.z],
-                Ok(sb::Packet::PlayerLook(p)) => self.look = (p.yaw, p.pitch),
-                Ok(sb::Packet::PlayerPositionAndLook(p)) => {
-                    self.pos = [p.x, p.y, p.z];
-                    self.look = (p.yaw, p.pitch);
-                }
-                // shortcut: other play packets do nothing until the server runs players
-                // (dig, place, inventory, chat); add their handlers with those features.
-                Ok(_) | Err(Error::UnknownPacket(_)) => {}
-                Err(e) => return Err(to_io(e)),
-            },
+            State::Play => self.handle_play(frame)?,
+        }
+        Ok(())
+    }
+
+    fn handle_play(&mut self, frame: &[u8]) -> io::Result<()> {
+        match sb::Packet::decode(frame) {
+            Ok(sb::Packet::PlayerPosition(p)) => self.pos = [p.x, p.y, p.z],
+            Ok(sb::Packet::PlayerLook(p)) => self.look = (p.yaw, p.pitch),
+            Ok(sb::Packet::PlayerPositionAndLook(p)) => {
+                self.pos = [p.x, p.y, p.z];
+                self.look = (p.yaw, p.pitch);
+            }
+            // shortcut: other play packets do nothing until the server runs players
+            // (dig, place, inventory, chat); add their handlers with those features.
+            Ok(_) | Err(Error::UnknownPacket(_)) => {}
+            Err(e) => return Err(to_io(e)),
         }
         Ok(())
     }

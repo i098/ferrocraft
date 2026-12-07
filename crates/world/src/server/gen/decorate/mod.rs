@@ -10,7 +10,7 @@ mod dungeon;
 mod lakes;
 mod trees;
 
-pub(crate) use self::block::opacity;
+pub(crate) use self::block::{light as emission, opacity};
 use self::{area::Area, block::Mat};
 use super::structure::Structures;
 use crate::server::JavaRandom;

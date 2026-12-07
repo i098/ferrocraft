@@ -307,7 +307,7 @@ pub(super) fn opaque_cube(state: u16) -> bool {
 }
 
 /// `Block.getLightValue`.
-pub(super) fn light(state: u16) -> i32 {
+pub(crate) fn light(state: u16) -> i32 {
     i32::from(row(state).3)
 }
 

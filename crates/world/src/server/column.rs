@@ -19,6 +19,7 @@ use super::{
             self,
             area::{Area, Raw},
         },
+        light,
         noise::{simplex::Perlin, Generator},
         structure::Structures,
         WorldType,
@@ -179,42 +180,28 @@ impl Column {
         }
     }
 
-    /// The `Chunk` of a `ChunkProviderGenerate` primer after population, with
-    /// `Chunk.generateSkylightMap` sky light. shortcut: no block light (lava) and no light
-    /// spread sideways into caves; add both with the server lighting engine.
-    fn generated(raw: &Raw) -> Self {
+    /// The `Chunk` of a `ChunkProviderGenerate` primer after population, lit as vanilla
+    /// `World.checkLightFor` leaves it (see `light::light`); the chunks around it are there.
+    fn generated(chunks: &HashMap<(i32, i32), Raw>, x: i32, z: i32) -> Self {
+        let raw = &chunks[&(x, z)];
         let (blocks, biomes) = (&raw.blocks, &raw.biomes);
         let state = |x: usize, y: usize, z: usize| blocks[x << 12 | z << 8 | y];
         let top = (0..256)
             .rev()
             .find(|&y| (0..256).any(|c| state(c & 15, y, c >> 4) != 0))
             .map_or(0, |y| y >> 4);
-        let mut sections: Vec<Section> = (0..=top)
+        let [sky, block] = light::light(chunks, x, z);
+        let nibbles = |v: &[u8]| -> Vec<u8> { v.chunks(2).map(|p| p[0] | p[1] << 4).collect() };
+        let sections: Vec<Section> = (0..=top)
             .map(|sy| Section {
                 y: sy as u8,
                 blocks: (0..4096)
                     .map(|i| state(i & 15, sy << 4 | i >> 8, i >> 4 & 15))
                     .collect(),
-                block_light: vec![0; 2048],
-                sky_light: vec![0; 2048],
+                block_light: nibbles(&block[sy << 12..(sy + 1) << 12]),
+                sky_light: nibbles(&sky[sy << 12..(sy + 1) << 12]),
             })
             .collect();
-        for c in 0..256 {
-            let mut light = 15;
-            for y in (0..(top + 1) << 4).rev() {
-                let s = &mut sections[y >> 4];
-                let i = (y & 15) << 8 | c;
-                let mut op = decorate::opacity(s.blocks[i]);
-                if op == 0 && light != 15 {
-                    op = 1;
-                }
-                light -= op.min(light);
-                if light == 0 {
-                    break;
-                }
-                s.sky_light[i >> 1] |= (light as u8) << ((i & 1) * 4);
-            }
-        }
         Self {
             sections,
             biomes: biomes.to_vec(),
@@ -361,7 +348,7 @@ fn finish(raw: &mut HashMap<(i32, i32), Raw>, gen: &Gen, x: i32, z: i32) -> Colu
             load(&mut area, gen, x + dx, z + dz);
         }
     }
-    Column::generated(area.chunk(x, z))
+    Column::generated(area.chunks, x, z)
 }
 
 impl LevelInfo {

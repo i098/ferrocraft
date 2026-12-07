@@ -3,6 +3,7 @@
 pub mod carver;
 pub mod decorate;
 pub mod layer;
+pub mod light;
 pub mod noise;
 pub mod structure;
 

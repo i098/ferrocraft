@@ -246,6 +246,99 @@ pub fn save_servers(path: &Path, servers: &[ServerEntry]) -> io::Result<()> {
     std::fs::rename(tmp, path)
 }
 
+/// One world of the saves folder (`SaveFormatComparator`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorldSave {
+    /// The folder name under `saves`.
+    pub folder: String,
+    /// `LevelName`, or the folder name when it is empty.
+    pub name: String,
+    /// `LastPlayed`, in milliseconds since the Unix epoch.
+    pub last_played: i64,
+    /// `GameType`: 0 survival, 1 creative, 2 adventure, 3 spectator.
+    pub game_mode: i32,
+    pub hardcore: bool,
+    pub cheats: bool,
+    /// `version` 19132 (McRegion): vanilla must convert the world before it opens it.
+    pub needs_conversion: bool,
+}
+
+/// `AnvilSaveConverter.getSaveList`, sorted as `SaveFormatComparator` sorts: newest first, then by folder.
+/// Folders with no readable `level.dat` (or `level.dat_old`) of version 19132 or 19133 are skipped.
+pub fn load_saves(saves: &Path) -> Vec<WorldSave> {
+    let Ok(dirs) = std::fs::read_dir(saves) else {
+        return Vec::new();
+    };
+    let mut list: Vec<WorldSave> = dirs
+        .flatten()
+        .filter(|d| d.path().is_dir())
+        .filter_map(|d| {
+            let dir = d.path();
+            let data = ["level.dat", "level.dat_old"]
+                .iter()
+                .find_map(|f| level_data(&dir.join(f)))?;
+            world_save(d.file_name().to_string_lossy().into_owned(), &data)
+        })
+        .collect();
+    list.sort_by(|a, b| {
+        b.last_played
+            .cmp(&a.last_played)
+            .then_with(|| a.folder.cmp(&b.folder))
+    });
+    list
+}
+
+/// The `Data` compound of a gzip NBT `level.dat`.
+fn level_data(path: &Path) -> Option<Vec<(String, Tag)>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    flate2::read::GzDecoder::new(std::fs::File::open(path).ok()?)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let nbt = Nbt::read(&mut WireReader::new(&bytes)).ok()?;
+    nbt.root.into_iter().find_map(|(k, t)| match t {
+        Tag::Compound(c) if k == "Data" => Some(c),
+        _ => None,
+    })
+}
+
+fn world_save(folder: String, data: &[(String, Tag)]) -> Option<WorldSave> {
+    let get = |key: &str| data.iter().find(|(k, _)| k == key).map(|(_, t)| t);
+    let int = |key: &str| match get(key) {
+        Some(Tag::Int(v)) => *v,
+        _ => 0,
+    };
+    let flag = |key: &str| match get(key) {
+        Some(Tag::Byte(v)) => Some(*v != 0),
+        _ => None,
+    };
+    let version = int("version");
+    if version != 19132 && version != 19133 {
+        return None;
+    }
+    // `WorldSettings.GameType.getByID`: an unknown id is survival.
+    let game_mode = Some(int("GameType"))
+        .filter(|m| (0..=3).contains(m))
+        .unwrap_or(0);
+    let name = match get("LevelName") {
+        Some(Tag::String(s)) if !s.is_empty() => s.clone(),
+        _ => folder.clone(),
+    };
+    Some(WorldSave {
+        name,
+        last_played: match get("LastPlayed") {
+            Some(Tag::Long(v)) => *v,
+            _ => 0,
+        },
+        game_mode,
+        hardcore: flag("hardcore").unwrap_or(false),
+        // `WorldInfo`: with no `allowCommands` tag, creative worlds allow cheats.
+        cheats: flag("allowCommands").unwrap_or(game_mode == 1),
+        needs_conversion: version != 19133,
+        folder,
+    })
+}
+
 impl Session {
     /// `C16PacketClientStatus(PERFORM_RESPAWN)` from the death screen's Respawn button.
     pub fn respawn(&mut self) -> io::Result<()> {
@@ -299,6 +392,43 @@ mod tests {
         save_servers(&path, &list).unwrap();
         assert_eq!(load_servers(&path), list);
         assert!(load_servers(&dir.join("missing.dat")).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn saves_sort_newest_first_and_skip_bad_folders() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("fc-saves-{}", std::process::id()));
+        let level = |folder: &str, data: Vec<(String, Tag)>| {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+            let mut raw = Vec::new();
+            Nbt {
+                name: String::new(),
+                root: vec![("Data".into(), Tag::Compound(data))],
+            }
+            .write(&mut raw);
+            let f = std::fs::File::create(dir.join(folder).join("level.dat")).unwrap();
+            let mut gz = flate2::write::GzEncoder::new(f, flate2::Compression::default());
+            gz.write_all(&raw).unwrap();
+            gz.finish().unwrap();
+        };
+        let v = |n| ("version".to_owned(), Tag::Int(n));
+        level("old", vec![v(19133), ("LastPlayed".into(), Tag::Long(1))]);
+        level(
+            "new",
+            vec![
+                v(19133),
+                ("LevelName".into(), Tag::String("New World".into())),
+                ("LastPlayed".into(), Tag::Long(2)),
+                ("GameType".into(), Tag::Int(1)),
+            ],
+        );
+        level("alpha", vec![v(0)]);
+        std::fs::create_dir_all(dir.join("empty")).unwrap();
+        let s = load_saves(&dir);
+        let names: Vec<&str> = s.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(names, ["New World", "old"]);
+        assert!(s[0].cheats && s[0].game_mode == 1 && !s[1].cheats);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

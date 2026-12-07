@@ -16,6 +16,7 @@ mod options;
 mod pack_prompt;
 mod packs;
 mod pause;
+mod select_world;
 mod sign;
 mod snooper;
 mod stat_format;
@@ -36,6 +37,7 @@ pub use options::{key_name, KeyBind, Opt, Options, Settings, SoundCategory, MODE
 pub use pack_prompt::PackPrompt;
 pub use packs::{default_description, selected_paths};
 pub use pause::Pause;
+pub use select_world::SelectWorld;
 pub use sign::EditSign;
 pub use stats::Stats;
 pub use title::Title;

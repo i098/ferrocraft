@@ -1880,14 +1880,14 @@ pub(crate) fn add_box_lit(
             ],
             [0.0, -1.0, 0.0],
         ),
-        // bottom (y2)
+        // bottom (y2): `ModelBox` flips v, so the front edge takes row v + d
         (
             [[x1, y2, z1], [x2, y2, z1], [x2, y2, z2], [x1, y2, z2]],
             [
-                uv(u0 + d + w, v0),
-                uv(u0 + d + 2.0 * w, v0),
-                uv(u0 + d + 2.0 * w, v0 + d),
                 uv(u0 + d + w, v0 + d),
+                uv(u0 + d + 2.0 * w, v0 + d),
+                uv(u0 + d + 2.0 * w, v0),
+                uv(u0 + d + w, v0),
             ],
             [0.0, 1.0, 0.0],
         ),

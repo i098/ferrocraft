@@ -229,6 +229,17 @@ fn lan_guest_joins_over_tcp_and_the_players_see_each_other() {
     assert_eq!(spawned(&log), Some(1), "the guest sees the host");
     let log = poll_until(&mut host, |l| spawned(l).is_some());
     assert_eq!(spawned(&log), Some(2), "the host sees the guest");
+    // `NetHandlerStatusServer` answers the server list ping on the LAN port too.
+    let status = ferrocraft_net_client::ping(&format!("127.0.0.1:{port}")).expect("ping");
+    assert_eq!(
+        (
+            status.motd.as_str(),
+            status.online,
+            status.max,
+            status.protocol
+        ),
+        ("Host - Lan§r", 2, 8, 47)
+    );
     guest
         .send_position_look(3.5, 66.0, 4.5, 0.0, 0.0, false)
         .unwrap();

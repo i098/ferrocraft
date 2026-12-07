@@ -503,16 +503,19 @@ fn take_in(
 /// the players as they stood at the start of the tick.
 fn network_tick(world: &mut World, players: &mut Vec<Player>) {
     let seen: Vec<Seen> = players.iter().filter_map(Player::seen).collect();
-    players.retain_mut(
-        |p| match p.tick(world).and_then(|()| p.sync_others(&seen)) {
+    players.retain_mut(|p| {
+        match p
+            .tick(world, seen.len())
+            .and_then(|()| p.sync_others(&seen))
+        {
             Ok(()) => true,
             Err(e) => {
                 eprintln!("A player lost connection: {e}");
                 p.save(world);
                 false
             }
-        },
-    );
+        }
+    });
 }
 
 /// `saveAllPlayerData`, then `saveAllWorlds`.

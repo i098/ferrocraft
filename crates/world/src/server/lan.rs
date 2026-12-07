@@ -20,6 +20,7 @@ pub(super) struct Lan {
     ping: UdpSocket,
     /// `[MOTD]<motd>[/MOTD][AD]<port>[/AD]`.
     ad: Vec<u8>,
+    motd: String,
     last_ping: Option<Instant>,
     game_type: i32,
     view: i32,
@@ -35,6 +36,7 @@ impl Lan {
             listener,
             ping: UdpSocket::bind(("0.0.0.0", 0))?,
             ad: format!("[MOTD]{motd}[/MOTD][AD]{port}[/AD]").into_bytes(),
+            motd: motd.into(),
             last_ping: None,
             game_type,
             view,
@@ -55,10 +57,12 @@ impl Lan {
         }
         loop {
             match self.listener.accept() {
-                Ok((stream, _)) => match bridge(stream, self.view, self.game_type) {
-                    Ok(p) => fresh.push(p),
-                    Err(e) => eprintln!("Couldn't take a LAN connection: {e}"),
-                },
+                Ok((stream, _)) => {
+                    match bridge(stream, self.view, self.game_type, self.motd.clone()) {
+                        Ok(p) => fresh.push(p),
+                        Err(e) => eprintln!("Couldn't take a LAN connection: {e}"),
+                    }
+                }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(e) => {
                     eprintln!("LAN accept failed: {e}");
@@ -71,7 +75,7 @@ impl Lan {
 
 /// A LAN guest over a socket: a reader thread feeds the bytes in,
 /// a writer thread sends the frames out. Each thread ends when its side closes.
-fn bridge(stream: TcpStream, view: i32, game_type: i32) -> io::Result<Player> {
+fn bridge(stream: TcpStream, view: i32, game_type: i32, motd: String) -> io::Result<Player> {
     stream.set_nonblocking(false)?;
     stream.set_nodelay(true)?;
     let mut reader = stream.try_clone()?;
@@ -101,5 +105,5 @@ fn bridge(stream: TcpStream, view: i32, game_type: i32) -> io::Result<Player> {
                 eprintln!("LAN socket shutdown: {e}");
             }
         })?;
-    Ok(Player::guest(to_client, from_client, view, game_type))
+    Ok(Player::guest(to_client, from_client, view, game_type, motd))
 }

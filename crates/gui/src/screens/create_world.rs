@@ -192,7 +192,6 @@ impl CreateWorld {
         for (id, v) in vis {
             self.button(id).visible = v;
         }
-        self.button(CUSTOMIZE).enabled = true;
         self.update_labels(ctx);
     }
 

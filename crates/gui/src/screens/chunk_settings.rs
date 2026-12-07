@@ -1,5 +1,6 @@
 //! `ChunkProviderSettings.Factory`: the options of a Customized world and their JSON text.
 
+use super::options::JavaFloat;
 use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -162,7 +163,7 @@ impl Factory {
             .zip(self.0)
             .map(|(&(name, kind, _), v)| {
                 let v = match kind {
-                    Float => java_float(v),
+                    Float => JavaFloat.of(v),
                     Int => (v as i32).to_string(),
                     Bool => (v != 0.0).to_string(),
                 };
@@ -189,29 +190,6 @@ fn read(v: &Value, kind: Kind) -> Option<f32> {
         (Bool, Value::Number(_)) => Some(0.0),
         _ => None,
     }
-}
-
-/// `Float.toString`.
-pub fn java_float(v: f32) -> String {
-    let a = v.abs();
-    if a == 0.0 || (1e-3..1e7).contains(&a) {
-        let s = v.to_string();
-        return if s.contains('.') || !v.is_finite() {
-            s
-        } else {
-            s + ".0"
-        };
-    }
-    let s = format!("{v:e}");
-    let Some((m, e)) = s.split_once('e') else {
-        return s;
-    };
-    let m = if m.contains('.') {
-        m.to_owned()
-    } else {
-        format!("{m}.0")
-    };
-    format!("{m}E{e}")
 }
 
 /// `String.format("%.3f", (double) v)`: rounds the shortest decimal form of the double half up.
@@ -244,7 +222,7 @@ pub fn fixed3(v: f32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{field, fixed3, java_float, Factory};
+    use super::{field, fixed3, Factory};
 
     /// `new ChunkProviderSettings.Factory().toString()` of the 1.8.9 client.
     const VANILLA_DEFAULT: &str = r#"{"coordinateScale":684.412,"heightScale":684.412,"lowerLimitScale":512.0,"upperLimitScale":512.0,"depthNoiseScaleX":200.0,"depthNoiseScaleZ":200.0,"depthNoiseScaleExponent":0.5,"mainNoiseScaleX":80.0,"mainNoiseScaleY":160.0,"mainNoiseScaleZ":80.0,"baseSize":8.5,"stretchY":12.0,"biomeDepthWeight":1.0,"biomeDepthOffset":0.0,"biomeScaleWeight":1.0,"biomeScaleOffset":0.0,"seaLevel":63,"useCaves":true,"useDungeons":true,"dungeonChance":8,"useStrongholds":true,"useVillages":true,"useMineShafts":true,"useTemples":true,"useMonuments":true,"useRavines":true,"useWaterLakes":true,"waterLakeChance":4,"useLavaLakes":true,"lavaLakeChance":80,"useLavaOceans":false,"fixedBiome":-1,"biomeSize":4,"riverSize":4,"dirtSize":33,"dirtCount":10,"dirtMinHeight":0,"dirtMaxHeight":256,"gravelSize":33,"gravelCount":8,"gravelMinHeight":0,"gravelMaxHeight":256,"graniteSize":33,"graniteCount":10,"graniteMinHeight":0,"graniteMaxHeight":80,"dioriteSize":33,"dioriteCount":10,"dioriteMinHeight":0,"dioriteMaxHeight":80,"andesiteSize":33,"andesiteCount":10,"andesiteMinHeight":0,"andesiteMaxHeight":80,"coalSize":17,"coalCount":20,"coalMinHeight":0,"coalMaxHeight":128,"ironSize":9,"ironCount":20,"ironMinHeight":0,"ironMaxHeight":64,"goldSize":9,"goldCount":2,"goldMinHeight":0,"goldMaxHeight":32,"redstoneSize":8,"redstoneCount":8,"redstoneMinHeight":0,"redstoneMaxHeight":16,"diamondSize":8,"diamondCount":1,"diamondMinHeight":0,"diamondMaxHeight":16,"lapisSize":7,"lapisCount":1,"lapisCenterHeight":16,"lapisSpread":16}"#;
@@ -283,8 +261,5 @@ mod tests {
         assert_eq!(fixed3(684.412), "684.412");
         assert_eq!(fixed3(0.0), "0.000");
         assert_eq!(fixed3(0.0004), "0.000");
-        assert_eq!(java_float(512.0), "512.0");
-        assert_eq!(java_float(0.0), "0.0");
-        assert_eq!(java_float(1.5e-5), "1.5E-5");
     }
 }

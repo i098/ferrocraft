@@ -4,7 +4,7 @@ use super::chunk_settings::{field, fixed3, kind, Factory, Kind, HELL};
 use super::flat_world::{draw_list, list_click};
 use super::{
     button, centered, default_background, draw_buttons, hline, key, press, release_all, text,
-    vline, Button, Canvas, Ctx, Mods, Nav, Screen, ScrollList, TextField, GRAY_LABEL,
+    vline, Button, Canvas, Ctx, Metrics, Mods, Nav, Screen, ScrollList, TextField, GRAY_LABEL,
     OPTIONS_BACKGROUND, WHITE,
 };
 use crate::debug_data::biome_name;
@@ -177,6 +177,8 @@ fn value_text(id: i32, f: usize, v: f32, all: &str) -> String {
             let b = v as i32;
             match b {
                 _ if v < 0.0 => all.to_owned(),
+                // `BiomeGenBase.getBiome` is null past Mesa Plateau (39): vanilla shows "?".
+                _ if b + 2 > 39 => "?".to_owned(),
                 _ if b >= HELL => biome_name((b + 2) as u8).to_owned(),
                 _ => biome_name(b as u8).to_owned(),
             }
@@ -382,7 +384,7 @@ impl CustomizeWorld {
     }
 
     /// A slider knob moved: its label, then `onTick` (`func_175320_a` for floats).
-    fn slider_moved(&mut self, i: usize) {
+    fn slider_moved(&mut self, i: usize, m: &dyn Metrics) {
         let Widget::Slider(b, name, min, max, f) = &mut self.widgets[i] else {
             return;
         };
@@ -393,7 +395,7 @@ impl CustomizeWorld {
         if (100..116).contains(&id) {
             let text = value_text(id, f, v, &self.all);
             if let Some(Widget::Text(t, ..)) = self.find(id + 32).map(|t| &mut self.widgets[t]) {
-                t.text = text;
+                t.set(&text, m);
             }
         }
         self.changed();
@@ -442,7 +444,7 @@ impl CustomizeWorld {
     }
 
     /// Randomize: moves each slider and flips each toggle of the page by chance.
-    fn randomize(&mut self) {
+    fn randomize(&mut self, m: &dyn Metrics) {
         for i in self.on_page() {
             match &mut self.widgets[i] {
                 Widget::Slider(b, ..) => {
@@ -452,7 +454,7 @@ impl CustomizeWorld {
                         let p = s.pos * scale + (rng.next_float() * 0.1 - 0.05);
                         s.pos = p.clamp(0.0, 1.0);
                     }
-                    self.slider_moved(i);
+                    self.slider_moved(i, m);
                 }
                 Widget::Toggle(..) => {
                     let on = self.rng.next_boolean();
@@ -503,7 +505,7 @@ impl CustomizeWorld {
                     Box::new(CustomizePresets::new(p, factory))
                 })));
             }
-            RANDOMIZE => self.randomize(),
+            RANDOMIZE => self.randomize(ctx.metrics),
             PREV | NEXT => {
                 let p = self.page;
                 if id == PREV && p > 0 {
@@ -641,7 +643,7 @@ impl CustomizeWorld {
                     if let Widget::Toggle(_, _, on, _) = self.widgets[i] {
                         self.set_toggle(i, !on);
                     } else {
-                        self.slider_moved(i);
+                        self.slider_moved(i, ctx.metrics);
                     }
                 } else if let Widget::Text(t, ..) = &mut self.widgets[i] {
                     t.click(x, y, mb, ctx.metrics);
@@ -733,7 +735,7 @@ impl Screen for CustomizeWorld {
                     _ => false,
                 };
                 if dragged {
-                    self.slider_moved(i);
+                    self.slider_moved(i, ctx.metrics);
                 }
                 match &mut self.widgets[i] {
                     Widget::Slider(b, ..) | Widget::Toggle(b, ..) => b.draw(c, mx, my),

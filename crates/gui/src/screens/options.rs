@@ -938,10 +938,10 @@ impl Settings {
 }
 
 /// Java's `Float.toString`, which `options.txt` floats use.
-struct JavaFloat;
+pub(super) struct JavaFloat;
 
 impl JavaFloat {
-    fn of(&self, v: f32) -> String {
+    pub(super) fn of(&self, v: f32) -> String {
         let a = v.abs();
         if v == 0.0 || (1e-3..1e7).contains(&a) {
             // Debug prints the shortest round-trip digits with a `.0` on whole numbers, as Java does.

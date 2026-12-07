@@ -14,6 +14,7 @@ use crate::jrandom::JavaRandom;
 use crate::mesh::MeshData;
 pub use initial::Local;
 use initial::{Initial, MAGMA_CUBE, RABBIT, SHEEP, SLIME, VILLAGER};
+use world::entities::mob_id;
 
 /// `requiredPlayerRange` of a fresh spawner.
 const REQUIRED_PLAYER_RANGE: f64 = 16.0;
@@ -193,45 +194,6 @@ fn still_mob(id: u8, size: (f32, f32), partial: f32, it: &Initial) -> EntityDraw
             ..Look::default()
         },
     }
-}
-
-/// `EntityList` name to network mob type id of 1.8.9.
-fn mob_id(name: &str) -> Option<u8> {
-    const NAMES: [(&str, u8); 32] = [
-        ("Creeper", 50),
-        ("Skeleton", 51),
-        ("Spider", 52),
-        ("Giant", 53),
-        ("Zombie", 54),
-        ("Slime", 55),
-        ("Ghast", 56),
-        ("PigZombie", 57),
-        ("Enderman", 58),
-        ("CaveSpider", 59),
-        ("Silverfish", 60),
-        ("Blaze", 61),
-        ("LavaSlime", 62),
-        ("EnderDragon", 63),
-        ("WitherBoss", 64),
-        ("Bat", 65),
-        ("Witch", 66),
-        ("Endermite", 67),
-        ("Guardian", 68),
-        ("Pig", 90),
-        ("Sheep", 91),
-        ("Cow", 92),
-        ("Chicken", 93),
-        ("Squid", 94),
-        ("Wolf", 95),
-        ("MushroomCow", 96),
-        ("SnowMan", 97),
-        ("Ozelot", 98),
-        ("VillagerGolem", 99),
-        ("EntityHorse", 100),
-        ("Rabbit", 101),
-        ("Villager", 120),
-    ];
-    NAMES.iter().find(|n| n.0 == name).map(|n| n.1)
 }
 
 /// Whether a spawner at `pos` is `isActivated`: a player is closer than 16 blocks to its centre.

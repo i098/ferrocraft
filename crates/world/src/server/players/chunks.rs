@@ -1,10 +1,14 @@
-//! `PlayerManager.updatePlayerPertinentChunks`: chunk send and unload for one player.
+//! `PlayerManager.updatePlayerPertinentChunks`: chunk send and unload for one player, and
+//! `EntityTracker` for the entities it can see.
 
-use std::io;
+use std::{collections::HashSet, io};
 
-use ferrocraft_protocol::{codec::Bytes, play::clientbound as cb};
+use ferrocraft_protocol::{
+    codec::{Bytes, VarInt},
+    play::clientbound as cb,
+};
 
-use super::Player;
+use super::{Player, State};
 use crate::server::World;
 
 impl Player {
@@ -51,6 +55,47 @@ impl Player {
                 }))?;
             }
         }
+        Ok(())
+    }
+
+    /// `EntityTracker.updateTrackedEntities`: spawn each entity that came in range of this
+    /// client (`isVisibleTo` and a chunk it has), destroy the ones that left, then send the
+    /// `moves` of the entities it still tracks.
+    pub(in crate::server) fn track(
+        &mut self,
+        world: &World,
+        moves: &[(i32, cb::Packet)],
+    ) -> io::Result<()> {
+        if !matches!(self.state, State::Play) {
+            return Ok(());
+        }
+        let want: HashSet<i32> = world
+            .entities
+            .iter()
+            .filter(|e| self.sent.contains(&e.chunk()) && e.visible_to(self.pos, self.view))
+            .map(|e| e.eid)
+            .collect();
+        let entity_ids: Vec<_> = self
+            .tracked
+            .difference(&want)
+            .map(|&id| VarInt(id))
+            .collect();
+        if !entity_ids.is_empty() {
+            self.send(&cb::Packet::from(cb::DestroyEntities { entity_ids }))?;
+        }
+        for e in world.entities.iter().filter(|e| want.contains(&e.eid)) {
+            if !self.tracked.contains(&e.eid) {
+                for p in e.spawn() {
+                    self.send(&p)?;
+                }
+            }
+        }
+        for (eid, p) in moves {
+            if self.tracked.contains(eid) && want.contains(eid) {
+                self.send(p)?;
+            }
+        }
+        self.tracked = want;
         Ok(())
     }
 }

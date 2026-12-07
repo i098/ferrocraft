@@ -24,7 +24,7 @@ mod dig;
 mod join;
 mod others;
 
-pub(super) use others::Seen;
+pub(super) use others::{angle, fixed, Seen};
 
 use super::{bad, set, World};
 
@@ -68,6 +68,8 @@ pub(super) struct Player {
     look: (f32, f32),
     center: Option<(i32, i32)>,
     sent: HashSet<(i32, i32)>,
+    /// The entity ids this client has spawned (`EntityTrackerEntry.trackingPlayers`).
+    tracked: HashSet<i32>,
     /// The players this client knows, by entity id (itself too, for the player list).
     others: HashMap<i32, Seen>,
 }
@@ -92,6 +94,7 @@ impl Player {
             look: (0.0, 0.0),
             center: None,
             sent: HashSet::new(),
+            tracked: HashSet::new(),
             others: HashMap::new(),
         }
     }

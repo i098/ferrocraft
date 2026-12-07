@@ -235,8 +235,8 @@ impl World {
         Ok(stored.or_else(|| flat.then(Column::flat)))
     }
 
-    /// The block id at `p`; 0 in a chunk that is not stored.
-    pub(super) fn block_id(&self, [x, y, z]: [i32; 3]) -> io::Result<u16> {
+    /// The block state (`id << 4 | meta`) at `p`; 0 in a chunk that is not stored.
+    pub(super) fn block_state(&self, [x, y, z]: [i32; 3]) -> io::Result<u16> {
         let Some(column) = self.column(x >> 4, z >> 4)? else {
             return Ok(0);
         };
@@ -245,7 +245,7 @@ impl World {
             .iter()
             .find(|s| i32::from(s.y) == y >> 4)
             .map_or(0, |s| {
-                s.blocks[((y & 15) << 8 | (z & 15) << 4 | (x & 15)) as usize] >> 4
+                s.blocks[((y & 15) << 8 | (z & 15) << 4 | (x & 15)) as usize]
             }))
     }
 

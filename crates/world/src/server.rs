@@ -8,6 +8,7 @@
 //! ticks or entities yet.
 
 mod column;
+mod entities;
 mod lan;
 mod players;
 
@@ -70,6 +71,11 @@ impl JavaRandom {
                 return val;
             }
         }
+    }
+
+    /// `nextFloat`.
+    fn next_float(&mut self) -> f32 {
+        self.next(24) as f32 / (1 << 24) as f32
     }
 }
 
@@ -178,6 +184,10 @@ struct World {
     thundering: bool,
     /// `World.setBlockToAir` positions since the last network tick, for `S23` to every client.
     broken: Vec<[i32; 3]>,
+    /// The mobs of the stored chunks and the dropped items.
+    entities: Vec<entities::Entity>,
+    /// The next free entity id, for entities and players alike.
+    next_id: i32,
 }
 
 impl World {
@@ -198,6 +208,14 @@ impl World {
                 }
             }
         }
+        let mut next_id = 1;
+        let entities = regions
+            .iter()
+            .flat_map(|(_, r)| {
+                (0..32).flat_map(move |z| (0..32).filter_map(move |x| r.chunk(x, z)))
+            })
+            .flat_map(|c| entities::load(&c.nbt, &mut next_id))
+            .collect();
         let seed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos() as u64);
@@ -215,6 +233,8 @@ impl World {
             regions,
             rand: JavaRandom::new(seed),
             broken: Vec::new(),
+            entities,
+            next_id,
         })
     }
 
@@ -432,7 +452,6 @@ fn run(
     let mut behind = 0u64;
     let mut players: Vec<Player> = Vec::new();
     let mut lan: Option<lan::Lan> = None;
-    let mut next_id = 1;
     let mut was_paused = false;
     while running.load(Ordering::Acquire) {
         let now = Instant::now();
@@ -445,7 +464,7 @@ fn run(
             }
             let t = Instant::now();
             world.tick();
-            take_in(inbox, &mut lan, &mut players, &mut next_id);
+            take_in(inbox, &mut lan, &mut players, &mut world.next_id);
             network_tick(world, &mut players);
             ticks += 1;
             max_tick = max_tick.max(t.elapsed());
@@ -513,10 +532,12 @@ fn network_tick(world: &mut World, players: &mut Vec<Player>) {
     let seen: Vec<Seen> = players.iter().filter_map(Player::seen).collect();
     // The blocks broken in the last tick, so every client gets the breaks of all players.
     let broken = std::mem::take(&mut world.broken);
+    let moves = world.tick_entities();
     players.retain_mut(|p| {
         match p
             .send_broken(&broken)
             .and_then(|()| p.tick(world, seen.len()))
+            .and_then(|()| p.track(world, &moves))
             .and_then(|()| p.sync_others(&seen))
         {
             Ok(()) => true,
@@ -585,6 +606,8 @@ mod tests {
             thunder_time: 0,
             thundering: false,
             broken: Vec::new(),
+            entities: Vec::new(),
+            next_id: 1,
         }
     }
 
@@ -658,14 +681,28 @@ mod tests {
         let mut w = world();
         w.info.set("generatorName", Tag::String("flat".into()));
         // The grass at (40, 3, -40): chunk (2, -3) in region (0, -1).
-        assert_eq!(w.block_id([40, 3, -40]).unwrap(), 2);
+        assert_eq!(w.block_state([40, 3, -40]).unwrap() >> 4, 2);
         w.set_air([40, 3, -40]).unwrap();
         assert_eq!(w.regions.len(), 1);
         assert!(w.regions[0].0.ends_with("region/r.0.-1.mca"));
         assert!(w.regions[0].1.chunk(2, 29).is_some(), "the chunk is stored");
-        assert_eq!(w.block_id([40, 3, -40]).unwrap(), 0);
-        assert_eq!(w.block_id([41, 3, -40]).unwrap(), 2, "the rest stays grass");
-        assert_eq!(w.block_id([40, 0, -40]).unwrap(), 7);
+        assert_eq!(w.block_state([40, 3, -40]).unwrap() >> 4, 0);
+        assert_eq!(
+            w.block_state([41, 3, -40]).unwrap() >> 4,
+            2,
+            "the rest stays grass"
+        );
+        assert_eq!(w.block_state([40, 0, -40]).unwrap() >> 4, 7);
+        w.drop_block(2 << 4, [40, 3, -40]);
+        for _ in 0..40 {
+            w.tick_entities();
+        }
+        let item = &w.entities[0];
+        assert_eq!(
+            item.pos[1], 3.0,
+            "the dirt item lands on the dirt below the hole"
+        );
+        assert!(w.tick_entities().is_empty(), "a resting item sends no move");
     }
 
     #[test]

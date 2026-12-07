@@ -215,6 +215,11 @@ pub fn item(id: i16) -> &'static Item {
     ITEMS.get(&id).unwrap_or(&UNKNOWN)
 }
 
+/// The item id of a registry key (`"bow"`, the name after `minecraft:`), as in saved NBT.
+pub fn id_by_key(key: &str) -> Option<i16> {
+    ITEMS.values().find(|i| i.key == key).map(|i| i.id)
+}
+
 /// The variant of a stack: damage picks it only for items with subtypes.
 pub fn variant(id: i16, damage: i16) -> Option<&'static Variant> {
     let meta = if item(id).subtypes { damage } else { 0 };

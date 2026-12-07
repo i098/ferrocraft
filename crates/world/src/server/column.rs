@@ -312,6 +312,16 @@ impl World {
     /// The chunk at chunk coordinates `x`, `z`: from its region, else generated.
     /// Generated chunks are not saved (deterministic).
     pub(super) fn column(&self, x: i32, z: i32) -> io::Result<Option<Column>> {
+        self.with_column(x, z, Column::clone)
+    }
+
+    /// `f` of the chunk at `x`, `z`, without a copy of a cached generated chunk.
+    fn with_column<R>(
+        &self,
+        x: i32,
+        z: i32,
+        f: impl FnOnce(&Column) -> R,
+    ) -> io::Result<Option<R>> {
         let stored = self
             .region(x, z)
             .and_then(|r| {
@@ -321,11 +331,11 @@ impl World {
             })
             .map(|c| Column::parse(&c.nbt))
             .transpose()?;
-        if stored.is_some() {
-            return Ok(stored);
+        if let Some(c) = stored {
+            return Ok(Some(f(&c)));
         }
         if matches!(self.info.get("generatorName"), Some(Tag::String(s)) if s == "flat") {
-            return Ok(Some(Column::flat()));
+            return Ok(Some(f(&Column::flat())));
         }
         let g = &self.generated;
         let Some(generator) = g.generator.get_or_init(|| self.info.generator()) else {
@@ -336,21 +346,21 @@ impl World {
             let (blocks, biomes) = generator.chunk(x, z);
             Column::generated(&blocks, &biomes)
         });
-        Ok(Some(column.clone()))
+        Ok(Some(f(column)))
     }
 
     /// The block state (`id << 4 | meta`) at `p`; 0 in a chunk that is not stored.
     pub(super) fn block_state(&self, [x, y, z]: [i32; 3]) -> io::Result<u16> {
-        let Some(column) = self.column(x >> 4, z >> 4)? else {
-            return Ok(0);
-        };
-        Ok(column
-            .sections
-            .iter()
-            .find(|s| i32::from(s.y) == y >> 4)
-            .map_or(0, |s| {
-                s.blocks[((y & 15) << 8 | (z & 15) << 4 | (x & 15)) as usize]
-            }))
+        let state = self.with_column(x >> 4, z >> 4, |column| {
+            column
+                .sections
+                .iter()
+                .find(|s| i32::from(s.y) == y >> 4)
+                .map_or(0, |s| {
+                    s.blocks[((y & 15) << 8 | (z & 15) << 4 | (x & 15)) as usize]
+                })
+        })?;
+        Ok(state.unwrap_or(0))
     }
 
     /// `World.setBlockToAir` on the stored Anvil NBT: the block id, meta and add nibbles, its
@@ -377,6 +387,7 @@ impl World {
                 let nbt = column.to_nbt(cx, cz);
                 let chunk = Chunk { timestamp: 0, nbt };
                 self.regions[r].1.set_chunk(rx, rz, Some(chunk));
+                self.generated.chunks.get_mut().remove(&(cx, cz));
                 r
             }
         };

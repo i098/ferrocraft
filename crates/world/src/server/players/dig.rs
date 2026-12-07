@@ -38,11 +38,11 @@ impl Player {
         let dist = (px - (f64::from(x) + 0.5)).powi(2)
             + (py - (f64::from(y) + 0.5) + 1.5).powi(2)
             + (pz - (f64::from(z) + 0.5)).powi(2);
+        if dist > REACH_SQ || !(0..256).contains(&y) {
+            return Ok(());
+        }
         let state = world.block_state([x, y, z])?;
-        if dist > REACH_SQ
-            || !(0..256).contains(&y)
-            || !breaks(self.game_type, d.status, state >> 4)
-        {
+        if !breaks(self.game_type, d.status, state >> 4) {
             return Ok(());
         }
         world.set_air([x, y, z])?;

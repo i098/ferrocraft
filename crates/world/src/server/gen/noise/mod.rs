@@ -102,7 +102,9 @@ impl Generator {
             layer::biomes_for_area(self.seed, self.world_type, cx * 4 - 2, cz * 4 - 2, 10, 10);
         fill(&mut p, &self.density(cx * 4, cz * 4, &area));
         let mut r = JavaRandom::new(
-            (i64::from(cx) * 341_873_128_712 + i64::from(cz) * 132_897_987_541) as u64,
+            i64::from(cx)
+                .wrapping_mul(341_873_128_712)
+                .wrapping_add(i64::from(cz).wrapping_mul(132_897_987_541)) as u64,
         );
         let biomes = layer::biomes_for_chunk(self.seed, self.world_type, cx, cz);
         let (x0, z0) = (cx * 16, cz * 16);

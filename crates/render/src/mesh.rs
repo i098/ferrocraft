@@ -402,8 +402,17 @@ impl Mesher<'_> {
                     variants::Orient::default()
                 };
                 let smooth_slab = self.smooth && !self.flat && matches!(state >> 4, 44 | 126 | 182);
+                // Fences have no model here, but vanilla's `fence_*.json` boxes take smooth lighting.
+                let smooth_box =
+                    self.smooth && !self.flat && matches!(state >> 4, 85 | 113 | 188..=192);
                 for b in &list {
-                    self.boxed(at, b, Self::pass_of(state), orient, smooth_slab);
+                    self.boxed(
+                        at,
+                        b,
+                        Self::pass_of(state),
+                        orient,
+                        (smooth_slab, smooth_box),
+                    );
                 }
                 if state >> 4 == 117 {
                     self.brewing_spokes(at, state & 7);
@@ -918,7 +927,7 @@ impl Mesher<'_> {
         b: &Bx,
         pass: Pass,
         orient: variants::Orient,
-        smooth_slab: bool,
+        (smooth_slab, smooth_box): (bool, bool),
     ) {
         let l = Look {
             kind: Kind::Shape,
@@ -937,6 +946,12 @@ impl Mesher<'_> {
             }
             let lighting = if smooth_slab && f >= NORTH {
                 self.slab_side_lighting(at, f, b)
+            } else if smooth_box {
+                let axis = DIRS[f].iter().position(|d| *d != 0).unwrap_or(1);
+                CORNERS[f].map(|c| {
+                    let p = [0, 1, 2].map(|a| if c[a] > 0.5 { b.max[a] } else { b.min[a] });
+                    self.model_corner(at, f, axis, p, !on_border)
+                })
             } else {
                 let light = self.flat_light(at, if on_border { DIRS[f] } else { [0; 3] });
                 [(light, 1.0); 4]
@@ -976,7 +991,13 @@ impl Mesher<'_> {
             rot: 0,
             cull: false,
         };
-        self.boxed(at, &core, Pass::Blend, variants::Orient::default(), false);
+        self.boxed(
+            at,
+            &core,
+            Pass::Blend,
+            variants::Orient::default(),
+            (false, false),
+        );
     }
 }
 
@@ -1334,6 +1355,30 @@ mod tests {
         let m = mesh(&c, [None; 8]);
         assert!(m.opaque.vertices.iter().all(|v| v.pos[1] <= 70.5));
         assert!(m.opaque.vertices.iter().any(|v| v.pos[1] == 70.5));
+    }
+
+    #[test]
+    fn fence_post_side_darkens_toward_the_floor() {
+        let c = flat(|x, y, z| match (x, y, z) {
+            (_, 69, _) => 1 << 4,
+            (4, 70, 4) => 85 << 4,
+            _ => 0,
+        });
+        for (smooth, bottom) in [(true, 0.6), (false, 1.0)] {
+            let mesh = mesh_smooth(&c, [None; 8], smooth);
+            let west = mesh
+                .opaque
+                .vertices
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .find(|q| q.iter().all(|v| v.pos[0] == 4.0 + 6.0 / 16.0))
+                .expect("post west side");
+            for v in west {
+                let want = 0.6 * SHADE[WEST] * if v.pos[1] == 70.0 { bottom } else { 1.0 };
+                assert!((v.color[0] - want).abs() < 1e-6, "{v:?}");
+            }
+        }
     }
 
     #[test]

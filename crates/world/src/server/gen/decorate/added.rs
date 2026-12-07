@@ -114,34 +114,33 @@ fn torch_check(a: &mut Area, p: [i32; 3]) {
 
 /// `BlockChest.checkForSurroundingChests`: a chest beside another turns to match it.
 fn nearby_chest(a: &mut Area, p: [i32; 3]) {
-    let at = |d: [i32; 3]| a.block(add(p, d));
-    let (n, s, w, e) = (at([0, 0, -1]), at([0, 0, 1]), at([-1, 0, 0]), at([1, 0, 0]));
-    let chest = |s: u16| block::id(s) == CHEST;
-    let full = |s: u16| block::opaque_cube(s);
-    let mut facing = block::meta(a.block(p));
-    if chest(n) || chest(s) {
-        let q = add(p, if chest(n) { [0, 0, -1] } else { [0, 0, 1] });
-        let (qw, qe) = (a.block(add(q, [-1, 0, 0])), a.block(add(q, [1, 0, 0])));
-        let other = block::meta(if chest(n) { n } else { s });
-        facing = if other == 4 { 4 } else { 5 };
-        if (full(w) || full(qw)) && !full(e) && !full(qe) {
-            facing = 5;
+    let chest = |d: [i32; 3]| block::id(a.block(add(p, d))) == CHEST;
+    // The other chest along one axis, and the two sides across it (`lo` facing first).
+    let pair = [[0, 0, -1], [0, 0, 1], [-1, 0, 0], [1, 0, 0]]
+        .into_iter()
+        .find(|&d| chest(d));
+    let facing = match pair {
+        Some(d) => {
+            let (side, lo, hi) = if d[0] == 0 {
+                ([-1, 0, 0], 4, 5)
+            } else {
+                ([0, 0, -1], 2, 3)
+            };
+            let back = [-side[0], 0, -side[2]];
+            let full = |s: [i32; 3]| {
+                block::opaque_cube(a.block(add(p, s)))
+                    || block::opaque_cube(a.block(add(add(p, d), s)))
+            };
+            let (low, high) = (full(side), full(back));
+            match (low, high) {
+                (true, false) => hi,
+                (false, true) => lo,
+                _ if block::meta(a.block(add(p, d))) == lo => lo,
+                _ => hi,
+            }
         }
-        if (full(e) || full(qe)) && !full(w) && !full(qw) {
-            facing = 4;
-        }
-    } else if chest(w) || chest(e) {
-        let q = add(p, if chest(w) { [-1, 0, 0] } else { [1, 0, 0] });
-        let (qn, qs) = (a.block(add(q, [0, 0, -1])), a.block(add(q, [0, 0, 1])));
-        let other = block::meta(if chest(w) { w } else { e });
-        facing = if other == 2 { 2 } else { 3 };
-        if (full(n) || full(qn)) && !full(s) && !full(qs) {
-            facing = 3;
-        }
-        if (full(s) || full(qs)) && !full(n) && !full(qn) {
-            facing = 2;
-        }
-    }
+        None => block::meta(a.block(p)),
+    };
     set_notify(a, p, CHEST << 4 | facing);
 }
 
@@ -250,62 +249,39 @@ impl Rail {
     }
 
     /// The shape from the four sides that connect; `curve` picks the corner when two sides do.
-    fn pick(&self, a: &Area, [n, s, w, e]: [bool; 4], exclusive: bool) -> u16 {
-        let p = self.pos;
-        let mut shape = None;
-        if exclusive {
-            if (n || s) && !w && !e {
-                shape = Some(0);
-            }
-            if (w || e) && !n && !s {
-                shape = Some(1);
+    fn pick(&self, a: &Area, sides: [bool; 4], exclusive: bool) -> u16 {
+        let [n, s, w, e] = sides;
+        let line = if exclusive {
+            match (n || s, w || e) {
+                (true, false) => Some(0),
+                (false, true) => Some(1),
+                _ => None,
             }
         } else {
-            if n || s {
-                shape = Some(0);
-            }
-            if w || e {
-                shape = Some(1);
-            }
-        }
-        if !self.straight {
-            if s && e && !n && !w {
-                shape = Some(6);
-            }
-            if s && w && !n && !e {
-                shape = Some(7);
-            }
-            if n && w && !s && !e {
-                shape = Some(8);
-            }
-            if n && e && !s && !w {
-                shape = Some(9);
-            }
-        }
+            axis(sides)
+        };
+        let corner = if self.straight { None } else { corner(sides) };
+        let mut shape = corner.or(line);
         if exclusive && shape.is_none() {
-            if n || s {
-                shape = Some(0);
-            }
-            if w || e {
-                shape = Some(1);
-            }
-            if !self.straight {
-                // `isPowered` false: north-west, north-east, south-west, south-east, last wins.
-                for (c, v) in [(n && w, 8), (e && n, 9), (w && s, 7), (s && e, 6)] {
-                    if c {
-                        shape = Some(v);
-                    }
-                }
-            }
+            let any = if self.straight {
+                None
+            } else {
+                any_corner(sides)
+            };
+            shape = any.or(axis(sides));
         }
-        let up = |d: [i32; 3]| is_rail(a, add(p, [d[0], 1, d[2]]));
+        self.slope(a, shape.unwrap_or(0))
+    }
+
+    /// A straight shape rises toward a rail one block up at its end.
+    fn slope(&self, a: &Area, shape: u16) -> u16 {
+        let up = |d: [i32; 3]| is_rail(a, add(self.pos, [d[0], 1, d[2]]));
         match shape {
-            Some(0) if up([0, 0, 1]) => 5,
-            Some(0) if up([0, 0, -1]) => 4,
-            Some(1) if up([-1, 0, 0]) => 3,
-            Some(1) if up([1, 0, 0]) => 2,
-            Some(v) => v,
-            None => 0,
+            0 if up([0, 0, 1]) => 5,
+            0 if up([0, 0, -1]) => 4,
+            1 if up([-1, 0, 0]) => 3,
+            1 if up([1, 0, 0]) => 2,
+            v => v,
         }
     }
 
@@ -350,4 +326,33 @@ impl Rail {
             }
         }
     }
+}
+
+/// East-west wins over north-south when sides on both axes connect.
+fn axis([n, s, w, e]: [bool; 4]) -> Option<u16> {
+    if w || e {
+        Some(1)
+    } else if n || s {
+        Some(0)
+    } else {
+        None
+    }
+}
+
+/// The curve when exactly two sides at a corner connect.
+fn corner(sides: [bool; 4]) -> Option<u16> {
+    match sides {
+        [false, true, false, true] => Some(6),
+        [false, true, true, false] => Some(7),
+        [true, false, true, false] => Some(8),
+        [true, false, false, true] => Some(9),
+        _ => None,
+    }
+}
+
+/// `isPowered` false: north-west, north-east, south-west, south-east, the last that connects.
+fn any_corner([n, s, w, e]: [bool; 4]) -> Option<u16> {
+    [(s && e, 6), (w && s, 7), (e && n, 9), (n && w, 8)]
+        .into_iter()
+        .find_map(|(c, v)| c.then_some(v))
 }

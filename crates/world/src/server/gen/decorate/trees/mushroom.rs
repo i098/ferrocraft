@@ -36,21 +36,24 @@ pub(super) fn generate(a: &mut Area, r: &mut JavaRandom, p @ [x, y, z]: [i32; 3]
     let top = y + h;
     let start = if id == RED { top - 3 } else { top };
     for ly in start..=top {
-        let radius = if id == BROWN {
-            3
-        } else if ly < top {
-            2
-        } else {
-            1
+        let radius = match (id == BROWN, ly < top) {
+            (true, _) => 3,
+            (false, true) => 2,
+            (false, false) => 1,
         };
         cap_layer(a, [x, ly, z], radius, id, ly < top);
     }
+    stem(a, p, h, id);
+    true
+}
+
+/// The stem of height `h` through every block that is not an opaque cube.
+fn stem(a: &mut Area, [x, y, z]: [i32; 3], h: i32, id: u16) {
     for dy in 0..h {
         if !block::opaque_cube(a.block([x, y + dy, z])) {
             a.put([x, y + dy, z], id << 4 | STEM);
         }
     }
-    true
 }
 
 /// One cap layer of radius `n` at `[x, y, z]`; `below` is a layer under the top one.

@@ -677,6 +677,95 @@ mod oracle {
             .map_or(0, |s| s.blocks[i & 4095])
     }
 
+    fn nbt(path: &std::path::Path) -> Nbt {
+        let mut out = Vec::new();
+        std::io::Read::read_to_end(
+            &mut flate2::read::GzDecoder::new(&std::fs::read(path).unwrap()[..]),
+            &mut out,
+        )
+        .unwrap();
+        Nbt::read(&mut Reader::new(&out)).unwrap()
+    }
+
+    /// `WorldServer.createSpawnPosition`: `findBiomePosition(0, 0, 256)` over the 1:4 biomes,
+    /// then a random walk until the ground above sea level is grass; each probe loads its chunk.
+    fn spawn(area: &mut Area, gen: &Gen, world_type: WorldType) -> (i32, i32) {
+        let seed = gen.1;
+        let mut r = JavaRandom::new(seed as u64);
+        let ids = crate::server::gen::layer::biomes_for_area(seed, world_type, -64, -64, 129, 129);
+        let (mut i, mut k, mut found) = (0, 0, 0);
+        for (n, id) in ids.iter().enumerate() {
+            if [4, 1, 5, 19, 18, 21, 22].contains(id) && (found == 0 || r.next_int(found + 1) == 0)
+            {
+                (i, k) = ((-64 + n as i32 % 129) << 2, (-64 + n as i32 / 129) << 2);
+                found += 1;
+            }
+        }
+        for _ in 0..1000 {
+            load(area, gen, i >> 4, k >> 4);
+            let mut y = 63;
+            while !area.air([i, y + 1, k]) {
+                y += 1;
+            }
+            if area.block([i, y, k]) >> 4 == 2 {
+                break;
+            }
+            i += r.next_int(64) - r.next_int(64);
+            k += r.next_int(64) - r.next_int(64);
+        }
+        (i, k)
+    }
+
+    /// Vanilla's load order: `MinecraftServer.initialWorldChunkLoad` (x, then z, every 16
+    /// blocks to 192 around the spawn), then the view square of the player at the position
+    /// saved in `playerdata` (`PlayerManager.updatePlayer`, x then z), as after a `/tp`.
+    fn replay(dir: &str, world_type: WorldType, gen: &Gen, raw: &mut HashMap<(i32, i32), Raw>) {
+        let level = nbt(format!("{dir}/level.dat").as_ref());
+        let Some(Tag::Compound(data)) = get(&level.root, "Data") else {
+            panic!("level.dat: no Data");
+        };
+        let int = |k| match get(data, k) {
+            Some(Tag::Int(v)) => *v,
+            _ => 0,
+        };
+        let props =
+            std::fs::read_to_string(format!("{dir}/../server.properties")).unwrap_or_default();
+        let view: i32 = props
+            .lines()
+            .find_map(|l| l.strip_prefix("view-distance="))
+            .map_or(10, |v| v.trim().parse().unwrap());
+        let mut area = Area {
+            chunks: raw,
+            generator: &gen.0,
+            temperature: &gen.2,
+        };
+        let (sx, sz) = (int("SpawnX"), int("SpawnZ"));
+        assert_eq!(spawn(&mut area, gen, world_type), (sx, sz), "spawn search");
+        for i in (-192..=192).step_by(16) {
+            for j in (-192..=192).step_by(16) {
+                load(&mut area, gen, (sx + i) >> 4, (sz + j) >> 4);
+            }
+        }
+        for e in std::fs::read_dir(format!("{dir}/playerdata"))
+            .into_iter()
+            .flatten()
+        {
+            let player = nbt(&e.unwrap().path());
+            let Some(Tag::List(pos)) = get(&player.root, "Pos") else {
+                continue;
+            };
+            let [Tag::Double(px), _, Tag::Double(pz)] = pos[..] else {
+                continue;
+            };
+            let (cx, cz) = ((px.floor() as i32) >> 4, (pz.floor() as i32) >> 4);
+            for x in cx - view..=cx + view {
+                for z in cz - view..=cz + view {
+                    load(&mut area, gen, x, z);
+                }
+            }
+        }
+    }
+
     /// Compares the finished chunks with a vanilla 1.8.9 world of the same seed and type:
     /// `FC_VANILLA=<world dir> FC_SEED=<seed> FC_TYPE=default|largeBiomes|amplified`
     /// (`FC_STRUCTURES=0` when the world has structures off). Only chunks whose blocks vanilla
@@ -705,91 +794,7 @@ mod oracle {
             structures,
         );
         let mut raw = HashMap::new();
-        // Vanilla's load order: `MinecraftServer.initialWorldChunkLoad` (x, then z, every 16
-        // blocks to 192 around the spawn), then the view square of the player at the position
-        // saved in `playerdata` (`PlayerManager.updatePlayer`, x then z), as after a `/tp`.
-        {
-            let nbt = |path: &std::path::Path| {
-                let mut out = Vec::new();
-                std::io::Read::read_to_end(
-                    &mut flate2::read::GzDecoder::new(&std::fs::read(path).unwrap()[..]),
-                    &mut out,
-                )
-                .unwrap();
-                Nbt::read(&mut Reader::new(&out)).unwrap()
-            };
-            let level = nbt(format!("{dir}/level.dat").as_ref());
-            let Some(Tag::Compound(data)) = get(&level.root, "Data") else {
-                panic!("level.dat: no Data");
-            };
-            let int = |k| match get(data, k) {
-                Some(Tag::Int(v)) => *v,
-                _ => 0,
-            };
-            let props =
-                std::fs::read_to_string(format!("{dir}/../server.properties")).unwrap_or_default();
-            let view: i32 = props
-                .lines()
-                .find_map(|l| l.strip_prefix("view-distance="))
-                .map_or(10, |v| v.trim().parse().unwrap());
-            let mut area = Area {
-                chunks: &mut raw,
-                generator: &gen.0,
-                temperature: &gen.2,
-            };
-            // `WorldServer.createSpawnPosition`: `findBiomePosition(0, 0, 256)` over the 1:4
-            // biomes, then a random walk until the ground above sea level is grass; each probe
-            // loads its chunk.
-            let mut r = JavaRandom::new(seed as u64);
-            let ids =
-                crate::server::gen::layer::biomes_for_area(seed, world_type, -64, -64, 129, 129);
-            let (mut i, mut k, mut found) = (0, 0, 0);
-            for (n, id) in ids.iter().enumerate() {
-                if [4, 1, 5, 19, 18, 21, 22].contains(id)
-                    && (found == 0 || r.next_int(found + 1) == 0)
-                {
-                    (i, k) = ((-64 + n as i32 % 129) << 2, (-64 + n as i32 / 129) << 2);
-                    found += 1;
-                }
-            }
-            for _ in 0..1000 {
-                load(&mut area, &gen, i >> 4, k >> 4);
-                let mut y = 63;
-                while !area.air([i, y + 1, k]) {
-                    y += 1;
-                }
-                if area.block([i, y, k]) >> 4 == 2 {
-                    break;
-                }
-                i += r.next_int(64) - r.next_int(64);
-                k += r.next_int(64) - r.next_int(64);
-            }
-            let (sx, sz) = (int("SpawnX"), int("SpawnZ"));
-            assert_eq!((i, k), (sx, sz), "spawn search");
-            for i in (-192..=192).step_by(16) {
-                for j in (-192..=192).step_by(16) {
-                    load(&mut area, &gen, (sx + i) >> 4, (sz + j) >> 4);
-                }
-            }
-            for e in std::fs::read_dir(format!("{dir}/playerdata"))
-                .into_iter()
-                .flatten()
-            {
-                let player = nbt(&e.unwrap().path());
-                let Some(Tag::List(pos)) = get(&player.root, "Pos") else {
-                    continue;
-                };
-                let [Tag::Double(px), _, Tag::Double(pz)] = pos[..] else {
-                    continue;
-                };
-                let (cx, cz) = ((px.floor() as i32) >> 4, (pz.floor() as i32) >> 4);
-                for x in cx - view..=cx + view {
-                    for z in cz - view..=cz + view {
-                        load(&mut area, &gen, x, z);
-                    }
-                }
-            }
-        }
+        replay(&dir, world_type, &gen, &mut raw);
         let (mut same, mut all) = (0u64, 0u64);
         let mut keys: Vec<_> = vanilla.keys().copied().collect();
         keys.sort_unstable();

@@ -166,24 +166,7 @@ fn tick(a: &mut Area, p: [i32; 3]) {
     let s = a.block(p);
     let (flowing, m) = (block::id(s), block::material(s));
     let decay = if m == Mat::Water { 1 } else { 2 };
-    let mut l = i32::from(block::meta(s));
-    if l > 0 {
-        let next = settle(a, p, m, decay);
-        if next == l {
-            set(a, p, (flowing + 1) << 4 | block::meta(s), false);
-        } else {
-            l = next;
-            if next < 0 {
-                set(a, p, 0, true);
-            } else {
-                set(a, p, flowing << 4 | next as u16, false);
-                schedule(a, p, flowing);
-                notify(a, p);
-            }
-        }
-    } else {
-        set(a, p, (flowing + 1) << 4 | block::meta(s), false);
-    }
+    let l = relevel(a, p, s, m, decay);
     let below = down(p);
     if can_flow(a, below, m) {
         if m == Mat::Lava && block::material(a.block(below)) == Mat::Water {
@@ -192,14 +175,35 @@ fn tick(a: &mut Area, p: [i32; 3]) {
         }
         flow(a, below, m, flowing, if l >= 8 { l } else { l + 8 });
     } else if l >= 0 && (l == 0 || blocked(a, below)) {
-        let n = if l >= 8 { 1 } else { l + decay };
-        if n >= 8 {
-            return;
-        }
-        for q in directions(a, p, m) {
-            flow(a, q, m, flowing, n);
-        }
+        spread(a, p, m, flowing, if l >= 8 { 1 } else { l + decay });
     }
+}
+
+/// The flow to the sides at level `n`, along the shortest ways down.
+fn spread(a: &mut Area, p: [i32; 3], m: Mat, flowing: u16, n: i32) {
+    if n >= 8 {
+        return;
+    }
+    for q in directions(a, p, m) {
+        flow(a, q, m, flowing, n);
+    }
+}
+
+/// The level part of `updateTick`: the new level of the block at `p` (-1 when it dries up).
+fn relevel(a: &mut Area, p: [i32; 3], s: u16, m: Mat, decay: i32) -> i32 {
+    let flowing = block::id(s);
+    let l = i32::from(block::meta(s));
+    let next = if l > 0 { settle(a, p, m, decay) } else { l };
+    if next == l {
+        set(a, p, (flowing + 1) << 4 | block::meta(s), false);
+    } else if next < 0 {
+        set(a, p, 0, true);
+    } else {
+        set(a, p, flowing << 4 | next as u16, false);
+        schedule(a, p, flowing);
+        notify(a, p);
+    }
+    next
 }
 
 /// `notifyNeighborsOfStateChange`.
@@ -218,25 +222,7 @@ fn notify(a: &mut Area, [x, y, z]: [i32; 3]) {
 
 /// The new level of a flowing block from its neighbours, above and the source count.
 fn settle(a: &Area, p @ [x, y, z]: [i32; 3], m: Mat, decay: i32) -> i32 {
-    let mut lowest = -100;
-    let mut sources = 0;
-    for q in sides(p) {
-        let mut v = level(a, q, m);
-        if v < 0 {
-            continue;
-        }
-        if v == 0 {
-            sources += 1;
-        }
-        if v >= 8 {
-            v = 0;
-        }
-        lowest = if lowest >= 0 && v >= lowest {
-            lowest
-        } else {
-            v
-        };
-    }
+    let (lowest, sources) = lowest(a, p, m);
     let mut next = lowest + decay;
     if next >= 8 || lowest < 0 {
         next = -1;
@@ -252,6 +238,26 @@ fn settle(a: &Area, p @ [x, y, z]: [i32; 3], m: Mat, decay: i32) -> i32 {
         }
     }
     next
+}
+
+/// The lowest flow level of the four sides (-100 for none) and the count of sources there.
+fn lowest(a: &Area, p: [i32; 3], m: Mat) -> (i32, i32) {
+    let mut lowest = -100;
+    let mut sources = 0;
+    for q in sides(p) {
+        let v = level(a, q, m);
+        if v < 0 {
+            continue;
+        }
+        if v == 0 {
+            sources += 1;
+        }
+        let v = if v >= 8 { 0 } else { v };
+        if lowest < 0 || v < lowest {
+            lowest = v;
+        }
+    }
+    (lowest, sources)
 }
 
 /// `tryFlowInto`: places the flowing liquid at level `l` (the replaced block drops nothing).

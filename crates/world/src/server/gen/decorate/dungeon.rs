@@ -65,27 +65,33 @@ fn walls(a: &mut Area, r: &mut JavaRandom, p: [i32; 3], rx: i32, rz: i32) {
         for y in (-1..=3).rev() {
             for z in -rz - 1..=rz + 1 {
                 let q = [p[0] + x, p[1] + y, p[2] + z];
-                let here = a.block(q);
                 let shell = x.abs() == rx + 1 || y == -1 || z.abs() == rz + 1;
-                if !shell {
-                    if block::id(here) != CHEST_ID {
-                        a.put(q, 0);
-                    }
-                } else if q[1] >= 0 && !solid(a, [q[0], q[1] - 1, q[2]]) {
-                    a.put(q, 0);
-                } else if block::material(here).is_solid() && block::id(here) != CHEST_ID {
-                    let mossy = y == -1 && r.next_int(4) != 0;
-                    a.put(
-                        q,
-                        if mossy {
-                            MOSSY_COBBLESTONE
-                        } else {
-                            COBBLESTONE
-                        },
-                    );
-                }
+                wall(a, r, q, shell, y == -1);
             }
         }
+    }
+}
+
+/// One block of `walls`: air inside (a chest stays), air in the shell above an open block,
+/// else cobblestone over solid blocks.
+fn wall(a: &mut Area, r: &mut JavaRandom, q: [i32; 3], shell: bool, floor: bool) {
+    let here = a.block(q);
+    if !shell {
+        if block::id(here) != CHEST_ID {
+            a.put(q, 0);
+        }
+    } else if q[1] >= 0 && !solid(a, [q[0], q[1] - 1, q[2]]) {
+        a.put(q, 0);
+    } else if block::material(here).is_solid() && block::id(here) != CHEST_ID {
+        let mossy = floor && r.next_int(4) != 0;
+        a.put(
+            q,
+            if mossy {
+                MOSSY_COBBLESTONE
+            } else {
+                COBBLESTONE
+            },
+        );
     }
 }
 

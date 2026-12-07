@@ -24,13 +24,7 @@ pub(super) fn decorate(a: &mut Area, r: &mut JavaRandom, biome: u8, o: [i32; 2])
         Kind::Forest2 => decorate(a, r, info.orig, o),
         // `BiomeGenMutated` and `BiomeGenForest$1`: the base biome's decorator for this biome.
         Kind::Mutated | Kind::Forest1 => generate(a, r, biome, biome::info(info.orig), o),
-        Kind::Desert => {
-            generate(a, r, biome, info, o);
-            if r.next_int(1000) == 0 {
-                let [x, y, z] = highest(a, r, o);
-                desert_well(a, [x, y + 1, z]);
-            }
-        }
+        Kind::Desert => desert(a, r, biome, o),
         Kind::ExtremeHills => {
             generate(a, r, biome, info, o);
             extreme_hills(a, r, o);
@@ -51,18 +45,30 @@ pub(super) fn decorate(a: &mut Area, r: &mut JavaRandom, biome: u8, o: [i32; 2])
             double_plants(a, r, o, 7, 2);
             generate(a, r, biome, info, o);
         }
-        Kind::Taiga => {
-            if matches!(biome, 32 | 33 | 160 | 161) {
-                for _ in 0..r.next_int(3) {
-                    let p = highest(a, r, o);
-                    boulder(a, r, p);
-                }
-            }
-            double_plants(a, r, o, 7, 3);
-            generate(a, r, biome, info, o);
-        }
+        Kind::Taiga => taiga(a, r, biome, o),
         _ => generate(a, r, biome, info, o),
     }
+}
+
+/// `BiomeGenDesert.decorate`: the decorator, then a desert well in 1 of 1000 chunks.
+fn desert(a: &mut Area, r: &mut JavaRandom, biome: u8, o: [i32; 2]) {
+    generate(a, r, biome, biome::info(biome), o);
+    if r.next_int(1000) == 0 {
+        let [x, y, z] = highest(a, r, o);
+        desert_well(a, [x, y + 1, z]);
+    }
+}
+
+/// `BiomeGenTaiga.decorate`: mega taiga boulders, ferns, then the decorator.
+fn taiga(a: &mut Area, r: &mut JavaRandom, biome: u8, o: [i32; 2]) {
+    if matches!(biome, 32 | 33 | 160 | 161) {
+        for _ in 0..r.next_int(3) {
+            let p = highest(a, r, o);
+            boulder(a, r, p);
+        }
+    }
+    double_plants(a, r, o, 7, 3);
+    generate(a, r, biome, biome::info(biome), o);
 }
 
 /// `BiomeGenHills.decorate` after the decorator: emerald ore and silverfish stone veins.

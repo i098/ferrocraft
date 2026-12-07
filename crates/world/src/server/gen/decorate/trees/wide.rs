@@ -178,6 +178,11 @@ fn dark_crown(a: &mut Area, r: &mut JavaRandom, [bx, top, bz]: [i32; 3]) {
             dark_leaf(a, [bx + dx, top + 2, bz + dz]);
         }
     }
+    dark_layer(a, [bx, top, bz]);
+}
+
+/// The 8 by 8 leaf layer at the trunk top, less its corners.
+fn dark_layer(a: &mut Area, [bx, top, bz]: [i32; 3]) {
     for dx in -3..=4i32 {
         for dz in -3..=4i32 {
             let corner = matches!(dx, -3 | 4) && matches!(dz, -3 | 4);

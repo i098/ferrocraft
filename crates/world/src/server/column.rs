@@ -319,6 +319,34 @@ fn spawn_area(area: &mut Area, gen: &Gen, [sx, sz]: [i32; 2]) {
     }
 }
 
+/// `WorldServer.createSpawnPosition`: `findBiomePosition(0, 0, 256)` over the 1:4 biomes,
+/// then a random walk until the ground above sea level is grass; each probe loads its chunk.
+fn spawn(area: &mut Area, gen: &Gen) -> (i32, i32) {
+    let seed = gen.1;
+    let mut r = JavaRandom::new(seed as u64);
+    let ids = super::gen::layer::biomes_for_area(seed, gen.0.world_type(), -64, -64, 129, 129);
+    let (mut i, mut k, mut found) = (0, 0, 0);
+    for (n, id) in ids.iter().enumerate() {
+        if [4, 1, 5, 19, 18, 21, 22].contains(id) && (found == 0 || r.next_int(found + 1) == 0) {
+            (i, k) = ((-64 + n as i32 % 129) << 2, (-64 + n as i32 / 129) << 2);
+            found += 1;
+        }
+    }
+    for _ in 0..1000 {
+        load(area, gen, i >> 4, k >> 4);
+        let mut y = 63;
+        while !area.air([i, y + 1, k]) {
+            y += 1;
+        }
+        if area.block([i, y, k]) >> 4 == 2 {
+            break;
+        }
+        i += r.next_int(64) - r.next_int(64);
+        k += r.next_int(64) - r.next_int(64);
+    }
+    (i, k)
+}
+
 /// The finished chunk `x`, `z`: its 3x3 chunks load in vanilla's `PlayerManager` order (x, then
 /// z), which runs the four populations that write into it, then the chunk is lit.
 fn finish(raw: &mut HashMap<(i32, i32), Raw>, gen: &Gen, x: i32, z: i32) -> Column {
@@ -437,6 +465,29 @@ impl World {
                 Some(gen)
             })
             .as_ref()
+    }
+
+    /// `WorldServer.createSpawnPosition` for a new world (`initialized` 0): the spawn search at
+    /// `getAverageGroundLevel` 64, then the spawn area loads around it.
+    pub(super) fn create_spawn(&mut self) {
+        if !matches!(self.info.get("initialized"), Some(Tag::Byte(0))) {
+            return;
+        }
+        let Some(gen) = self.info.generator() else {
+            return;
+        };
+        let mut area = Area {
+            chunks: self.generated.raw.get_mut(),
+            generator: &gen.0,
+            temperature: &gen.2,
+        };
+        let (x, z) = spawn(&mut area, &gen);
+        spawn_area(&mut area, &gen, [x, z]);
+        for (key, v) in [("SpawnX", x), ("SpawnY", 64), ("SpawnZ", z)] {
+            self.info.set(key, Tag::Int(v));
+        }
+        self.info.set("initialized", Tag::Byte(1));
+        self.generated.generator = OnceCell::from(Some(gen));
     }
 
     /// `PlayerManager.addPlayer` and `updateMountedMovingPlayer`: each new chunk of a player's
@@ -741,39 +792,10 @@ mod oracle {
         Nbt::read(&mut Reader::new(&out)).unwrap()
     }
 
-    /// `WorldServer.createSpawnPosition`: `findBiomePosition(0, 0, 256)` over the 1:4 biomes,
-    /// then a random walk until the ground above sea level is grass; each probe loads its chunk.
-    fn spawn(area: &mut Area, gen: &Gen, world_type: WorldType) -> (i32, i32) {
-        let seed = gen.1;
-        let mut r = JavaRandom::new(seed as u64);
-        let ids = crate::server::gen::layer::biomes_for_area(seed, world_type, -64, -64, 129, 129);
-        let (mut i, mut k, mut found) = (0, 0, 0);
-        for (n, id) in ids.iter().enumerate() {
-            if [4, 1, 5, 19, 18, 21, 22].contains(id) && (found == 0 || r.next_int(found + 1) == 0)
-            {
-                (i, k) = ((-64 + n as i32 % 129) << 2, (-64 + n as i32 / 129) << 2);
-                found += 1;
-            }
-        }
-        for _ in 0..1000 {
-            load(area, gen, i >> 4, k >> 4);
-            let mut y = 63;
-            while !area.air([i, y + 1, k]) {
-                y += 1;
-            }
-            if area.block([i, y, k]) >> 4 == 2 {
-                break;
-            }
-            i += r.next_int(64) - r.next_int(64);
-            k += r.next_int(64) - r.next_int(64);
-        }
-        (i, k)
-    }
-
     /// Vanilla's load order: `MinecraftServer.initialWorldChunkLoad` (x, then z, every 16
     /// blocks to 192 around the spawn), then the view square of the player at the position
     /// saved in `playerdata` (`PlayerManager.updatePlayer`, x then z), as after a `/tp`.
-    fn replay(dir: &str, world_type: WorldType, gen: &Gen, raw: &mut HashMap<(i32, i32), Raw>) {
+    fn replay(dir: &str, gen: &Gen, raw: &mut HashMap<(i32, i32), Raw>) {
         let level = nbt(format!("{dir}/level.dat").as_ref());
         let Some(Tag::Compound(data)) = get(&level.root, "Data") else {
             panic!("level.dat: no Data");
@@ -794,7 +816,7 @@ mod oracle {
             temperature: &gen.2,
         };
         let (sx, sz) = (int("SpawnX"), int("SpawnZ"));
-        assert_eq!(spawn(&mut area, gen, world_type), (sx, sz), "spawn search");
+        assert_eq!(spawn(&mut area, gen), (sx, sz), "spawn search");
         spawn_area(&mut area, gen, [sx, sz]);
         for e in std::fs::read_dir(format!("{dir}/playerdata"))
             .into_iter()
@@ -844,7 +866,7 @@ mod oracle {
             structures,
         );
         let mut raw = HashMap::new();
-        replay(&dir, world_type, &gen, &mut raw);
+        replay(&dir, &gen, &mut raw);
         let (mut same, mut all) = (0u64, 0u64);
         let mut keys: Vec<_> = vanilla.keys().copied().collect();
         keys.sort_unstable();

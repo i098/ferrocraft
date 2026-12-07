@@ -94,6 +94,10 @@ impl Generator {
         }
     }
 
+    pub fn world_type(&self) -> WorldType {
+        self.world_type
+    }
+
     /// The blocks of chunk (`cx`, `cz`) before decoration (`provideChunk` with no structures),
     /// and its biome ids indexed `z << 4 | x`.
     pub fn chunk(&self, cx: i32, cz: i32) -> (Box<[u16; 65536]>, [u8; 256]) {

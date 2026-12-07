@@ -245,7 +245,7 @@ impl World {
         let seed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos() as u64);
-        Ok(Self {
+        let mut world = Self {
             dir: dir.to_owned(),
             total_time: info.long("Time"),
             day_time: info.long("DayTime"),
@@ -263,7 +263,9 @@ impl World {
             collected: Vec::new(),
             next_id,
             generated: Default::default(),
-        })
+        };
+        world.create_spawn();
+        Ok(world)
     }
 
     /// `World.updateWeather` (overworld timers only), then the time step of `WorldServer.tick`.
@@ -780,5 +782,31 @@ mod tests {
             (3, 0),
             "doDaylightCycle false keeps DayTime"
         );
+    }
+
+    /// A new world (`initialized` 0) gets the spawn that vanilla 1.8.9 chose for the same seed
+    /// and type: `FC_VANILLA=<world dir with level.dat>`.
+    #[test]
+    #[ignore = "needs a vanilla world"]
+    fn new_world_spawn_matches_vanilla() {
+        let Ok(src) = std::env::var("FC_VANILLA") else {
+            return;
+        };
+        let mut info =
+            LevelInfo::read(&fs::read(Path::new(&src).join("level.dat")).unwrap()).unwrap();
+        let vanilla = (info.int("SpawnX"), info.int("SpawnY"), info.int("SpawnZ"));
+        info.set("initialized", Tag::Byte(0));
+        let dir = std::env::temp_dir().join(format!("fc-spawn-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("level.dat"), info.write().unwrap()).unwrap();
+        let w = World::load(&dir).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        let ours = (
+            w.info.int("SpawnX"),
+            w.info.int("SpawnY"),
+            w.info.int("SpawnZ"),
+        );
+        assert_eq!(ours, vanilla, "{src}");
+        assert!(w.info.flag("initialized"));
     }
 }

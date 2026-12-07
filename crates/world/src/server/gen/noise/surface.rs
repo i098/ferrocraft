@@ -160,23 +160,8 @@ fn terrain(p: &mut [u16], r: &mut JavaRandom, c: &Col, top: u16, filler: u16, co
         } else if b >> 4 != STONE >> 4 {
             continue;
         } else if depth == -1 {
-            if k <= 0 {
-                (cur_top, fill) = (None, STONE);
-            } else if (SEA - 4..=SEA + 1).contains(&y) {
-                (cur_top, fill) = (Some(top), filler);
-            }
-            if y < SEA && cur_top.is_none() {
-                cur_top = Some(if cold { ICE } else { WATER });
-            }
             depth = k;
-            p[i] = if y >= SEA - 1 {
-                cur_top.unwrap_or(NULL)
-            } else if y < SEA - 7 - k {
-                (cur_top, fill) = (None, STONE);
-                GRAVEL
-            } else {
-                fill
-            };
+            p[i] = first_solid(y, k, (top, filler, cold), &mut cur_top, &mut fill);
         } else if depth > 0 {
             depth -= 1;
             p[i] = fill;
@@ -189,6 +174,32 @@ fn terrain(p: &mut [u16], r: &mut JavaRandom, c: &Col, top: u16, filler: u16, co
                 };
             }
         }
+    }
+}
+
+/// The first solid block below air in `generateBiomeTerrain`; it also resets the top and filler.
+fn first_solid(
+    y: i32,
+    k: i32,
+    (top, filler, cold): (u16, u16, bool),
+    cur_top: &mut Option<u16>,
+    fill: &mut u16,
+) -> u16 {
+    if k <= 0 {
+        (*cur_top, *fill) = (None, STONE);
+    } else if (SEA - 4..=SEA + 1).contains(&y) {
+        (*cur_top, *fill) = (Some(top), filler);
+    }
+    if y < SEA && cur_top.is_none() {
+        *cur_top = Some(if cold { ICE } else { WATER });
+    }
+    if y >= SEA - 1 {
+        cur_top.unwrap_or(NULL)
+    } else if y < SEA - 7 - k {
+        (*cur_top, *fill) = (None, STONE);
+        GRAVEL
+    } else {
+        *fill
     }
 }
 
@@ -250,11 +261,7 @@ impl Mesa {
         let mut on_top = false;
         for y in (0..256).rev() {
             let i = c.at | y as usize;
-            if is_air(p[i]) && y < pillar as i32 {
-                p[i] = STONE;
-            }
-            if y <= r.next_int(5) {
-                p[i] = BEDROCK;
+            if pillar_or_bedrock(&mut p[i], y, pillar, r) {
                 continue;
             }
             let b = p[i];
@@ -263,32 +270,63 @@ impl Mesa {
             } else if b >> 4 != STONE >> 4 {
                 continue;
             } else if depth == -1 {
-                on_top = false;
-                if k <= 0 {
-                    fill = STONE;
-                } else if (SEA - 4..=SEA + 1).contains(&y) {
-                    fill = STAINED_CLAY;
-                }
+                fill = mesa_fill(k, y, fill);
                 depth = k + (y - SEA).max(0);
-                if y < SEA - 1 {
-                    p[i] = if fill == STAINED_CLAY { ORANGE } else { fill };
-                } else if forest && y > 86 + k * 2 {
-                    p[i] = if plain { COARSE_DIRT } else { GRASS };
-                } else if y > SEA + 3 + k {
-                    p[i] = match (64..=127).contains(&y) {
-                        true if plain => HARDENED_CLAY,
-                        true => self.band(c.x, y),
-                        false => ORANGE,
-                    };
-                } else {
-                    p[i] = RED_SAND;
-                    on_top = true;
-                }
+                (p[i], on_top) = self.first_solid(y, k, fill, (plain, forest), c.x);
             } else if depth > 0 {
                 depth -= 1;
                 p[i] = if on_top { ORANGE } else { self.band(c.x, y) };
             }
         }
+    }
+
+    /// The first solid block below air, and whether it is the red sand top.
+    fn first_solid(
+        &self,
+        y: i32,
+        k: i32,
+        fill: u16,
+        (plain, forest): (bool, bool),
+        x: i32,
+    ) -> (u16, bool) {
+        if y < SEA - 1 {
+            (if fill == STAINED_CLAY { ORANGE } else { fill }, false)
+        } else if forest && y > 86 + k * 2 {
+            (if plain { COARSE_DIRT } else { GRASS }, false)
+        } else if y > SEA + 3 + k {
+            let b = match (64..=127).contains(&y) {
+                true if plain => HARDENED_CLAY,
+                true => self.band(x, y),
+                false => ORANGE,
+            };
+            (b, false)
+        } else {
+            (RED_SAND, true)
+        }
+    }
+}
+
+/// Fills the bryce pillar with stone below `pillar`, then puts bedrock at the floor; true for
+/// bedrock.
+fn pillar_or_bedrock(b: &mut u16, y: i32, pillar: f64, r: &mut JavaRandom) -> bool {
+    if is_air(*b) && y < pillar as i32 {
+        *b = STONE;
+    }
+    let bedrock = y <= r.next_int(5);
+    if bedrock {
+        *b = BEDROCK;
+    }
+    bedrock
+}
+
+/// The Mesa filler at the first solid block below air: stone for a thin top, clay near sea.
+fn mesa_fill(k: i32, y: i32, fill: u16) -> u16 {
+    if k <= 0 {
+        STONE
+    } else if (SEA - 4..=SEA + 1).contains(&y) {
+        STAINED_CLAY
+    } else {
+        fill
     }
 }
 

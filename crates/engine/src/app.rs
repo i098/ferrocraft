@@ -524,15 +524,27 @@ impl App {
         let name = path
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        let text = match saved {
-            Ok(()) => self.ui.texts.fmt("screenshot.success", &[&name]),
-            Err(e) => self.ui.texts.fmt("screenshot.failure", &[&e.to_string()]),
+        let runs = match saved {
+            Ok(()) => {
+                // `ScreenShotHelper.saveScreenshot` underlines the file name inside the translation.
+                let text = self.ui.texts.fmt("screenshot.success", &[&name]);
+                let (head, tail) = text.rsplit_once(&name).unwrap_or((&text, ""));
+                [(head, ""), (name.as_str(), "\u{a7}n"), (tail, "")]
+                    .into_iter()
+                    .filter(|(t, _)| !t.is_empty())
+                    .map(|(t, f)| ferrocraft_net_client::Styled {
+                        format: f.to_owned(),
+                        text: t.to_owned(),
+                        ..Default::default()
+                    })
+                    .collect()
+            }
+            Err(e) => vec![ferrocraft_net_client::Styled {
+                text: self.ui.texts.fmt("screenshot.failure", &[&e.to_string()]),
+                ..Default::default()
+            }],
         };
-        self.chat_line(vec![ferrocraft_net_client::Styled {
-            format: String::new(),
-            text,
-            ..Default::default()
-        }]);
+        self.chat_line(runs);
     }
 
     fn send_result(&mut self, r: std::io::Result<()>) {

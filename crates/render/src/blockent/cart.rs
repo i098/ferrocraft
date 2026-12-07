@@ -48,10 +48,10 @@ pub fn build_carried_chests(
                 kind: s.damage as u8,
                 ..Skull::default()
             };
-            let banner = banner_key(&Banner {
+            let banner = banner_key(&d.look.banner.clone().unwrap_or(Banner {
                 base: (s.damage & 15) as u8,
                 layers: Vec::new(),
-            });
+            }));
             for frame in &frames {
                 let at = from_hand(frame, d.pos);
                 if s.id == SKULL {

@@ -156,7 +156,7 @@ fn formatted(json: &str) -> String {
     chat::formatted_text(&chat::styled(json))
 }
 
-fn tag<'a>(c: &'a Compound, key: &str) -> Option<&'a Tag> {
+pub(crate) fn tag<'a>(c: &'a Compound, key: &str) -> Option<&'a Tag> {
     c.iter().find(|(k, _)| k == key).map(|(_, t)| t)
 }
 
@@ -167,7 +167,7 @@ fn string<'a>(c: &'a Compound, key: &str) -> Option<&'a str> {
     }
 }
 
-fn int(c: &Compound, key: &str) -> Option<i32> {
+pub(crate) fn int(c: &Compound, key: &str) -> Option<i32> {
     match tag(c, key)? {
         Tag::Int(v) => Some(*v),
         _ => None,
@@ -190,7 +190,7 @@ fn owner(root: &Compound) -> Option<u128> {
     u128::from_str_radix(&hex, 16).ok()
 }
 
-fn patterns(root: &Compound) -> Vec<(String, u8)> {
+pub(crate) fn patterns(root: &Compound) -> Vec<(String, u8)> {
     let Some(Tag::List(list)) = tag(root, "Patterns") else {
         return Vec::new();
     };

@@ -789,12 +789,8 @@ impl Renderer {
                 height: 1,
                 rgba: vec![255; 4],
             }
-        } else if let Some(base) = tex
-            .strip_prefix("banner:")
-            .and_then(|key| key.strip_suffix(':'))
-            .and_then(|base| base.parse().ok())
-        {
-            self.banner_item_image(base).unwrap_or_else(missing_tile)
+        } else if let Some(banner) = crate::blockent::parse_banner_key(tex) {
+            self.banner_item_image(&banner).unwrap_or_else(missing_tile)
         } else if let Some(timer) = tex.strip_prefix("panorama:").and_then(|t| t.parse().ok()) {
             // A new timer replaces the frame before it.
             self.textures.retain(|k, _| !k.starts_with("panorama:"));
@@ -1758,17 +1754,14 @@ impl Renderer {
         Held::Block(hand::held_mesh(state, &self.atlas, false), display)
     }
 
-    fn banner_item_image(&mut self, base: u8) -> Option<Image> {
+    fn banner_item_image(&mut self, banner: &crate::Banner) -> Option<Image> {
         let source = self.source.as_mut()?;
         crate::blockent::banner_image(
             &mut |name| {
                 let bytes = source.read(&format!("assets/minecraft/textures/entity/{name}.png"))?;
                 decode_png(&bytes)
             },
-            &crate::Banner {
-                base,
-                layers: Vec::new(),
-            },
+            banner,
         )
     }
 
@@ -1783,7 +1776,10 @@ impl Renderer {
         let display =
             hand::block_display(&mut |p| source.read(&format!("assets/minecraft/{p}")), name);
         let image = if id == 425 {
-            self.banner_item_image((damage & 15) as u8)?
+            self.banner_item_image(&crate::Banner {
+                base: (damage & 15) as u8,
+                layers: Vec::new(),
+            })?
         } else {
             decode_png(&source.read(&format!("assets/minecraft/{tex}"))?)?
         };

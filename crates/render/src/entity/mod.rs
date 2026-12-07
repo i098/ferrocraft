@@ -172,6 +172,8 @@ pub struct Look {
     pub stand: StandLook,
     /// `SkullOwner.Id` of a worn skull item: the player whose skin the head shows.
     pub head_owner: Option<u128>,
+    /// A dropped banner item: its base colour and pattern layers.
+    pub banner: Option<crate::Banner>,
     /// Entity id, the seed of the stuck-arrow placement (`LayerArrow`).
     pub id: i32,
     /// Living entities: metadata 9, arrows stuck in the body.
@@ -262,6 +264,7 @@ impl Default for Look {
             cape: None,
             stand: StandLook::default(),
             head_owner: None,
+            banner: None,
             id: 0,
             arrows: 0,
             collar: 14,

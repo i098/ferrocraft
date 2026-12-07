@@ -400,15 +400,17 @@ impl Particles {
 
     /// One particle of `kind` with `motion` (already scaled by the packet speed).
     pub fn spawn(&mut self, kind: Kind, pos: [f64; 3], motion: [f64; 3], data: i32) {
-        let made = self
-            .spawn_motion(kind, pos, motion, data)
+        if let Some(p) = self.make(kind, pos, motion, data) {
+            self.push(p);
+        }
+    }
+
+    fn make(&mut self, kind: Kind, pos: [f64; 3], motion: [f64; 3], data: i32) -> Option<Particle> {
+        self.spawn_motion(kind, pos, motion, data)
             .or_else(|| self.spawn_timed(kind, pos, motion))
             .or_else(|| self.spawn_misc(kind, pos, motion))
             .or_else(|| self.spawn_icon(kind, pos, motion))
-            .or_else(|| self.spawn_item(kind, pos, motion, data));
-        if let Some(p) = made {
-            self.push(p);
-        }
+            .or_else(|| self.spawn_item(kind, pos, motion, data))
     }
 
     /// `ItemParticle`, `BarrierParticle`, `FootstepParticle` and `MobAppearanceParticle`. `data` is `id | damage << 16` for item crack.
@@ -1502,7 +1504,17 @@ impl Particles {
         for p in std::mem::take(&mut self.born) {
             self.push(p);
         }
+        // `EffectRenderer.updateEffectLayer` walks lists that `addEffect` grows, and layer 3 (large explosions) comes
+        // after the emitters' layer 0: what a particle emits ticks once in the same pass.
+        let mut later = Vec::new();
         for (kind, pos, motion) in spawned {
+            if let Some(mut p) = self.make(kind, pos, motion, 0) {
+                if self.tick_one(&mut p, &block, &mut later) {
+                    self.push(p);
+                }
+            }
+        }
+        for (kind, pos, motion) in later {
             self.spawn(kind, pos, motion, 0);
         }
     }
@@ -2406,6 +2418,20 @@ mod tests {
         assert!(large > 0 && large <= 48);
         ps.tick(|_, _, _| 0);
         assert!(ps.list.iter().all(|p| p.behavior != Behavior::HugeEmitter));
+    }
+
+    #[test]
+    fn large_explosions_from_the_emitter_tick_in_the_pass_that_emits_them() {
+        let mut ps = Particles::new();
+        ps.spawn(Kind::HugeExplode, [0.0; 3], [0.0; 3], 0);
+        ps.tick(|_, _, _| 0);
+        let ages: Vec<u32> = ps
+            .list
+            .iter()
+            .filter(|p| p.behavior == Behavior::LargeExplosion)
+            .map(|p| p.age)
+            .collect();
+        assert_eq!(ages, [1; 6]);
     }
 
     #[test]

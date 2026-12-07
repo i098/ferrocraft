@@ -115,13 +115,17 @@ fn fits(a: &Area, s: &Shape, o: [i32; 3], liquid: u16) -> bool {
 }
 
 /// Dirt under an open cell of the upper half that sees sky light becomes the biome's top block
-/// (mycelium in mushroom biomes, else grass).
+/// (mycelium in mushroom biomes, else grass). The cell has sky light when its column is open
+/// (`Chunk.relightBlock`), or from the side when `World.checkLight` could run for the air the
+/// lake made (the chunks within 17 blocks are there); else it keeps the light of the solid
+/// block it was, 0.
 fn grass_edges(a: &mut Area, s: &Shape, o: [i32; 3]) {
     each(4..8, |x, z, y| {
         let below = add(o, x, y - 1, z);
+        let q = add(o, x, y, z);
         if at(s, x, z, y)
             && block::id(a.block(below)) == DIRT_ID
-            && a.sky_light(add(o, x, y, z)) > 0
+            && (a.sees_sky(q) || a.loaded(q, 17) && a.sky_light(q) > 0)
         {
             let top = match biome::info(a.biome(below[0], below[2])).kind {
                 Kind::Mushroom => MYCELIUM,

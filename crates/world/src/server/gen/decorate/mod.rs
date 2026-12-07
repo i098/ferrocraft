@@ -1,6 +1,7 @@
 //! Chunk population, ported from vanilla 1.8.9 `ChunkProviderGenerate.populate`, `BiomeDecorator`,
 //! the `BiomeGenBase.decorate` overrides and the `WorldGen*` features.
 
+mod added;
 pub(crate) mod area;
 mod biome;
 mod block;

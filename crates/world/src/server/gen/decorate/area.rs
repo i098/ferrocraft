@@ -78,8 +78,9 @@ impl Area<'_> {
     }
 
     /// `World.setBlockState`; a write outside `0..256` does nothing.
-    /// When the block id changes, the old block's tile entity goes and `Block.breakBlock` of
-    /// leaves and logs marks the leaves around for a decay check (`Chunk.setBlockState`).
+    /// When the block id changes, the old block's tile entity goes, `Block.breakBlock` of
+    /// leaves and logs marks the leaves around for a decay check (`Chunk.setBlockState`) and
+    /// the new block's `onBlockAdded` runs.
     pub(crate) fn put(&mut self, p: [i32; 3], state: u16) {
         if !(0..256).contains(&p[1]) {
             return;
@@ -97,17 +98,13 @@ impl Area<'_> {
             17 | 162 => self.check_decay(p, 4),
             _ => {}
         }
+        super::added::added(self, p, state);
     }
 
     /// `BlockLeaves.breakBlock` (`i` 1) and `BlockLog.breakBlock` (`i` 4): the leaves within `i`
     /// get `CHECK_DECAY` (meta bit 8) when the chunks within `i + 1` are there.
     fn check_decay(&mut self, [x, y, z]: [i32; 3], i: i32) {
-        let j = i + 1;
-        let loaded = y + j >= 0
-            && y - j < 256
-            && ((x - j) >> 4..=(x + j) >> 4)
-                .all(|cx| ((z - j) >> 4..=(z + j) >> 4).all(|cz| self.peek(cx, cz).is_some()));
-        if !loaded {
+        if !self.loaded([x, y, z], i + 1) {
             return;
         }
         for dx in -i..=i {
@@ -121,6 +118,14 @@ impl Area<'_> {
                 }
             }
         }
+    }
+
+    /// `World.isAreaLoaded(p, r)`: the chunks within `r` blocks of `p` are there.
+    pub(crate) fn loaded(&self, [x, y, z]: [i32; 3], r: i32) -> bool {
+        y + r >= 0
+            && y - r < 256
+            && ((x - r) >> 4..=(x + r) >> 4)
+                .all(|cx| ((z - r) >> 4..=(z + r) >> 4).all(|cz| self.peek(cx, cz).is_some()))
     }
 
     /// `World.isAirBlock`.
@@ -171,7 +176,10 @@ impl Area<'_> {
         y >= self.height(x, z)
     }
 
-    /// `World.getLightFromNeighbors`, the light that plants check.
+    /// `World.getLight(pos)`: the stored sky and block light, as plants check it.
+    /// The sky light is 15 where the column is open. Below, it is the column value
+    /// (`Chunk.relightBlock`), and sideways light only where `World.checkLight` could run (the
+    /// chunks within 17 blocks are there).
     /// shortcut: sky light falls one per block sideways from the nearest open column and block
     /// light one per block from the nearest emitter, both through walls; port the vanilla light
     /// engine if a plant or freeze test needs walls.
@@ -179,7 +187,27 @@ impl Area<'_> {
         if self.sees_sky(p) {
             return 15;
         }
-        self.sky_light(p).max(self.block_light(p))
+        let column = self.column_light(p);
+        let sky = if self.loaded(p, 17) {
+            self.sky_light(p).max(column)
+        } else {
+            column
+        };
+        sky.max(self.block_light(p))
+    }
+
+    /// `Chunk.relightBlock`: the sky light down the column, less each block's opacity and one
+    /// per block below the first that has one.
+    fn column_light(&self, [x, y, z]: [i32; 3]) -> i32 {
+        let mut l = 15;
+        for b in (y..self.height(x, z)).rev() {
+            let k = block::opacity(self.block([x, b, z]));
+            l -= if k == 0 && l != 15 { 1 } else { k };
+            if l <= 0 {
+                return 0;
+            }
+        }
+        l
     }
 
     /// `World.getLightFor(SKY, pos)`: 15 where the column is open (the `dx = dz = 0` case).

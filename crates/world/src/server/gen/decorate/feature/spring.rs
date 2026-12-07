@@ -1,10 +1,10 @@
-//! `WorldGenLiquids` and the liquid ticks it runs at once through `World.forceBlockUpdateTick`
+//! `WorldGenLiquids` and the block ticks it runs at once through `World.forceBlockUpdateTick`
 //! (`scheduledUpdatesAreImmediate`): `BlockDynamicLiquid.updateTick`, `BlockStaticLiquid`
-//! neighbour updates and `BlockLiquid.checkForMixing`.
+//! neighbour updates, `BlockLiquid.checkForMixing` and sand and gravel that fall.
 //!
-//! shortcut: of the neighbour updates the flow sends, only liquids react; sand, gravel and
-//! plants next to a flow do not fall or drop. Port their `onNeighborBlockChange` if a spring
-//! test shows a difference.
+//! shortcut: of the neighbour updates the flow sends, only liquids, sand and gravel react;
+//! plants next to a flow do not drop. Port their `onNeighborBlockChange` if a spring test shows
+//! a difference.
 
 use super::{down, sides};
 use crate::server::gen::decorate::{
@@ -41,6 +41,7 @@ fn set(a: &mut Area, p: [i32; 3], state: u16, notify: bool) {
     if block::id(old) != block::id(state) {
         match block::id(state) {
             8 | 10 if !mixes(a, p) => schedule(a, p, block::id(state)),
+            id @ (12 | 13) => schedule(a, p, id),
             9 | 11 => {
                 mixes(a, p);
             }
@@ -62,7 +63,7 @@ fn set(a: &mut Area, p: [i32; 3], state: u16, notify: bool) {
     }
 }
 
-/// `onNeighborBlockChange` of a liquid at `p`.
+/// `onNeighborBlockChange` of a liquid or a falling block at `p`.
 fn neighbour(a: &mut Area, p: [i32; 3]) {
     let s = a.block(p);
     match block::id(s) {
@@ -74,19 +75,41 @@ fn neighbour(a: &mut Area, p: [i32; 3]) {
             set(a, p, flowing << 4 | block::meta(s), false);
             schedule(a, p, flowing);
         }
+        id @ (12 | 13) => schedule(a, p, id),
         _ => {}
     }
 }
 
-/// `WorldServer.updateBlockTick` in immediate mode: ticks `flowing` at `p` now if the 8 block
-/// area is loaded and the block is still there.
-fn schedule(a: &mut Area, [x, y, z]: [i32; 3], flowing: u16) {
-    let loaded = y + 8 >= 0
-        && y - 8 < 256
-        && ((x - 8) >> 4..=(x + 8) >> 4)
-            .all(|cx| ((z - 8) >> 4..=(z + 8) >> 4).all(|cz| a.chunks.contains_key(&(cx, cz))));
-    if loaded && block::id(a.block([x, y, z])) == flowing {
-        tick(a, [x, y, z]);
+/// `BlockFalling.checkFallable` with `fallInstantly` (set while a chunk populates): the block
+/// drops to the bottom of the air or liquid below it as its default state.
+fn fall(a: &mut Area, p @ [x, y, z]: [i32; 3]) {
+    let open = |a: &Area, q| {
+        let s = a.block(q);
+        block::id(s) == 51 || matches!(block::material(s), Mat::Air | Mat::Water | Mat::Lava)
+    };
+    if y < 0 || !open(a, [x, y - 1, z]) {
+        return;
+    }
+    let id = block::id(a.block(p));
+    set(a, p, 0, true);
+    let mut b = y - 1;
+    while open(a, [x, b, z]) && b > 0 {
+        b -= 1;
+    }
+    if b > 0 {
+        set(a, [x, b + 1, z], id << 4, true);
+    }
+}
+
+/// `WorldServer.updateBlockTick` in immediate mode: ticks the block `id` at `p` now if the 8
+/// block area is loaded and the block is still there.
+fn schedule(a: &mut Area, p: [i32; 3], id: u16) {
+    if a.loaded(p, 8) && block::id(a.block(p)) == id {
+        if matches!(id, 12 | 13) {
+            fall(a, p);
+        } else {
+            tick(a, p);
+        }
     }
 }
 

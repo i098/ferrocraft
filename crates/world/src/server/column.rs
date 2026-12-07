@@ -285,22 +285,42 @@ impl Column {
     }
 }
 
-/// The finished chunk `x`, `z`: `Chunk.populateChunk` runs the four populations that write into
-/// it, each with its 2x2 chunks made, then the chunk is lit.
+/// `ChunkProviderServer.loadChunk` then `Chunk.populateChunk`: the chunk and its -x, -z and -xz
+/// neighbours, in that order, are populated when the chunk and its +x, +z and +xz neighbours
+/// exist. Population writes into those 2x2 chunks, so the order in which chunks load decides
+/// how features of neighbour chunks meet (springs that flow into a mineshaft, for example).
+/// shortcut: a chunk that a population write makes runs no `populateChunk` until it is loaded.
+fn load(area: &mut Area, gen: &Gen, x: i32, z: i32) {
+    let (_, seed, _, structures) = gen;
+    area.chunk(x, z);
+    let ready: Vec<_> = [(x, z), (x - 1, z), (x, z - 1), (x - 1, z - 1)]
+        .into_iter()
+        .filter(|&(px, pz)| {
+            [(0, 0), (1, 0), (0, 1), (1, 1)]
+                .iter()
+                .all(|(dx, dz)| area.chunks.contains_key(&(px + dx, pz + dz)))
+        })
+        .collect();
+    for (px, pz) in ready {
+        if !std::mem::replace(&mut area.chunk(px, pz).populated, true) {
+            let mut s = structures.as_ref().map(RefCell::borrow_mut);
+            decorate::populate(area, s.as_deref_mut(), *seed, px, pz);
+        }
+    }
+}
+
+/// The finished chunk `x`, `z`: its 3x3 chunks load in vanilla's `PlayerManager` order (x, then
+/// z), which runs the four populations that write into it, then the chunk is lit.
 fn finish(raw: &mut HashMap<(i32, i32), Raw>, gen: &Gen, x: i32, z: i32) -> Column {
-    let (generator, seed, temperature, structures) = gen;
+    let (generator, _, temperature, _) = gen;
     let mut area = Area {
         chunks: raw,
         generator,
         temperature,
     };
-    for (px, pz) in [(x - 1, z - 1), (x, z - 1), (x - 1, z), (x, z)] {
-        for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-            area.chunk(px + dx, pz + dz);
-        }
-        if !std::mem::replace(&mut area.chunk(px, pz).populated, true) {
-            let mut s = structures.as_ref().map(RefCell::borrow_mut);
-            decorate::populate(&mut area, s.as_deref_mut(), *seed, px, pz);
+    for dx in -1..=1 {
+        for dz in -1..=1 {
+            load(&mut area, gen, x + dx, z + dz);
         }
     }
     Column::generated(area.chunk(x, z))
@@ -622,8 +642,8 @@ mod tests {
 mod oracle {
     use super::*;
 
-    /// The saved chunks of the vanilla world in `dir`.
-    fn vanilla(dir: &str) -> HashMap<(i32, i32), Column> {
+    /// The saved chunks of the vanilla world in `dir`, with their `TerrainPopulated` flag.
+    fn vanilla(dir: &str) -> HashMap<(i32, i32), (Column, bool)> {
         let mut out = HashMap::new();
         for e in std::fs::read_dir(format!("{dir}/region")).unwrap() {
             let path = e.unwrap().path();
@@ -638,7 +658,12 @@ mod oracle {
             for (rx, rz) in (0..32).flat_map(|a| (0..32).map(move |b| (a, b))) {
                 if let Some(c) = region.chunk(rx, rz) {
                     let key = (p[0] * 32 + rx as i32, p[1] * 32 + rz as i32);
-                    out.insert(key, Column::parse(&c.nbt).unwrap());
+                    let nbt = Nbt::read(&mut Reader::new(&c.nbt)).unwrap();
+                    let Some(Tag::Compound(level)) = get(&nbt.root, "Level") else {
+                        panic!("no Level");
+                    };
+                    let populated = matches!(get(level, "TerrainPopulated"), Some(Tag::Byte(1)));
+                    out.insert(key, (Column::parse(&c.nbt).unwrap(), populated));
                 }
             }
         }
@@ -653,10 +678,10 @@ mod oracle {
     }
 
     /// Compares the finished chunks with a vanilla 1.8.9 world of the same seed and type:
-    /// `FC_VANILLA=<world dir> FC_SEED=<seed> FC_TYPE=default|largeBiomes|amplified`. Only chunks
-    /// with all eight neighbours saved are compared (vanilla populated them). The rest differ
-    /// where the vanilla server ticked after generation (flowing water) and in light-dependent
-    /// plants.
+    /// `FC_VANILLA=<world dir> FC_SEED=<seed> FC_TYPE=default|largeBiomes|amplified`
+    /// (`FC_STRUCTURES=0` when the world has structures off). Only chunks whose blocks vanilla
+    /// finished are compared: the four populations that write into them ran (`TerrainPopulated`
+    /// on the chunk and its -x, -z and -xz neighbours), and the eight neighbours are saved.
     #[test]
     #[ignore = "needs a vanilla world"]
     fn matches_vanilla() {
@@ -670,30 +695,131 @@ mod oracle {
         };
         let seed: i64 = seed.parse().unwrap();
         let vanilla = vanilla(&dir);
-        let structures = RefCell::new(Structures::new(seed, world_type));
+        let structures = (std::env::var("FC_STRUCTURES").as_deref() != Ok("0"))
+            .then(|| RefCell::new(Structures::new(seed, world_type)));
         let temperature = Perlin::new(&mut JavaRandom::new(1234), 1);
         let gen = (
             Generator::new(seed, world_type),
             seed,
             temperature,
-            Some(structures),
+            structures,
         );
         let mut raw = HashMap::new();
+        // Vanilla's load order: `MinecraftServer.initialWorldChunkLoad` (x, then z, every 16
+        // blocks to 192 around the spawn), then the view square of the player at the position
+        // saved in `playerdata` (`PlayerManager.updatePlayer`, x then z), as after a `/tp`.
+        {
+            let nbt = |path: &std::path::Path| {
+                let mut out = Vec::new();
+                std::io::Read::read_to_end(
+                    &mut flate2::read::GzDecoder::new(&std::fs::read(path).unwrap()[..]),
+                    &mut out,
+                )
+                .unwrap();
+                Nbt::read(&mut Reader::new(&out)).unwrap()
+            };
+            let level = nbt(format!("{dir}/level.dat").as_ref());
+            let Some(Tag::Compound(data)) = get(&level.root, "Data") else {
+                panic!("level.dat: no Data");
+            };
+            let int = |k| match get(data, k) {
+                Some(Tag::Int(v)) => *v,
+                _ => 0,
+            };
+            let props =
+                std::fs::read_to_string(format!("{dir}/../server.properties")).unwrap_or_default();
+            let view: i32 = props
+                .lines()
+                .find_map(|l| l.strip_prefix("view-distance="))
+                .map_or(10, |v| v.trim().parse().unwrap());
+            let mut area = Area {
+                chunks: &mut raw,
+                generator: &gen.0,
+                temperature: &gen.2,
+            };
+            // `WorldServer.createSpawnPosition`: `findBiomePosition(0, 0, 256)` over the 1:4
+            // biomes, then a random walk until the ground above sea level is grass; each probe
+            // loads its chunk.
+            let mut r = JavaRandom::new(seed as u64);
+            let ids =
+                crate::server::gen::layer::biomes_for_area(seed, world_type, -64, -64, 129, 129);
+            let (mut i, mut k, mut found) = (0, 0, 0);
+            for (n, id) in ids.iter().enumerate() {
+                if [4, 1, 5, 19, 18, 21, 22].contains(id)
+                    && (found == 0 || r.next_int(found + 1) == 0)
+                {
+                    (i, k) = ((-64 + n as i32 % 129) << 2, (-64 + n as i32 / 129) << 2);
+                    found += 1;
+                }
+            }
+            for _ in 0..1000 {
+                load(&mut area, &gen, i >> 4, k >> 4);
+                let mut y = 63;
+                while !area.air([i, y + 1, k]) {
+                    y += 1;
+                }
+                if area.block([i, y, k]) >> 4 == 2 {
+                    break;
+                }
+                i += r.next_int(64) - r.next_int(64);
+                k += r.next_int(64) - r.next_int(64);
+            }
+            let (sx, sz) = (int("SpawnX"), int("SpawnZ"));
+            assert_eq!((i, k), (sx, sz), "spawn search");
+            for i in (-192..=192).step_by(16) {
+                for j in (-192..=192).step_by(16) {
+                    load(&mut area, &gen, (sx + i) >> 4, (sz + j) >> 4);
+                }
+            }
+            for e in std::fs::read_dir(format!("{dir}/playerdata"))
+                .into_iter()
+                .flatten()
+            {
+                let player = nbt(&e.unwrap().path());
+                let Some(Tag::List(pos)) = get(&player.root, "Pos") else {
+                    continue;
+                };
+                let [Tag::Double(px), _, Tag::Double(pz)] = pos[..] else {
+                    continue;
+                };
+                let (cx, cz) = ((px.floor() as i32) >> 4, (pz.floor() as i32) >> 4);
+                for x in cx - view..=cx + view {
+                    for z in cz - view..=cz + view {
+                        load(&mut area, &gen, x, z);
+                    }
+                }
+            }
+        }
         let (mut same, mut all) = (0u64, 0u64);
         let mut keys: Vec<_> = vanilla.keys().copied().collect();
         keys.sort_unstable();
         for (x, z) in keys {
-            if (-1..=1).all(|dx| (-1..=1).all(|dz| vanilla.contains_key(&(x + dx, z + dz)))) {
+            let done = |dx: i32, dz: i32| vanilla.get(&(x + dx, z + dz)).is_some_and(|v| v.1);
+            let saved =
+                (-1..=1).all(|dx| (-1..=1).all(|dz| vanilla.contains_key(&(x + dx, z + dz))));
+            if saved && done(0, 0) && done(-1, 0) && done(0, -1) && done(-1, -1) {
                 let ours = finish(&mut raw, &gen, x, z);
-                let theirs = &vanilla[&(x, z)];
+                let theirs = &vanilla[&(x, z)].0;
                 all += 65536;
-                same += (0..65536)
-                    .filter(|&i| state(&ours, i) == state(theirs, i))
-                    .count() as u64;
+                let diff: Vec<usize> = (0..65536)
+                    .filter(|&i| state(&ours, i) != state(theirs, i))
+                    .collect();
+                same += 65536 - diff.len() as u64;
+                if let Some(&i) = diff.first() {
+                    let (y, z0, x0) = (i >> 8, (i >> 4) & 15, i & 15);
+                    println!(
+                        "chunk ({x},{z}) {} differ; first at ({},{y},{}) ours {:#x} vanilla {:#x}",
+                        diff.len(),
+                        x * 16 + x0 as i32,
+                        z * 16 + z0 as i32,
+                        state(&ours, i),
+                        state(theirs, i)
+                    );
+                }
             }
         }
         let rate = same as f64 / all.max(1) as f64;
         println!("same {same} of {all} ({:.4}%)", rate * 100.0);
-        assert!(rate > 0.999, "{rate}");
+        assert!(rate > 0.99999, "{rate}");
     }
 }

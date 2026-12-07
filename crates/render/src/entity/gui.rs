@@ -147,7 +147,9 @@ fn project(
         }
         let len = dot(n, n).sqrt();
         // Eye z is the tilted z; eye y is the tilted y turned upside down by `rotateZ(180)`.
-        if len == 0.0 || n[2] <= 0.0 {
+        // `RendererLivingEntity` calls `disableCull`. A closed box hides its back faces, but a box
+        // with no thickness (the horse reins) shows the texels of its back face through the front.
+        if len == 0.0 || (n[2] <= 0.0 && !has_twin(mesh, base)) {
             continue;
         }
         let light = if pass.lit {
@@ -192,6 +194,18 @@ fn cross(a: V3, b: V3) -> V3 {
         a[2] * b[0] - a[0] * b[2],
         a[0] * b[1] - a[1] * b[0],
     ]
+}
+
+/// Another quad of `mesh` has the same four corners: the two faces of a box with no thickness.
+fn has_twin(mesh: &MeshData, base: usize) -> bool {
+    let v = &mesh.vertices[base..base + 4];
+    mesh.indices.as_chunks::<6>().0.iter().any(|t| {
+        let o = t[0] as usize;
+        o != base
+            && mesh.vertices[o..o + 4]
+                .iter()
+                .all(|a| v.iter().any(|b| a.pos == b.pos))
+    })
 }
 
 #[cfg(test)]

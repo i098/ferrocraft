@@ -172,7 +172,7 @@ impl App {
         use render::ParticleKind as K;
         use world::entities::Mood;
         let kind = match mood {
-            Mood::Hearts | Mood::VillagerHearts => K::Heart,
+            Mood::Hearts | Mood::VillagerHearts | Mood::LoveHeart => K::Heart,
             Mood::Smoke => K::Smoke,
             Mood::Angry => K::AngryVillager,
             Mood::Happy => K::HappyVillager,

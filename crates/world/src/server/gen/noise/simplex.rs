@@ -65,10 +65,10 @@ impl Simplex {
 }
 
 /// `NoiseGeneratorPerlin`: octaves of simplex noise.
-pub(super) struct Perlin(Vec<Simplex>);
+pub(crate) struct Perlin(Vec<Simplex>);
 
 impl Perlin {
-    pub(super) fn new(r: &mut JavaRandom, n: usize) -> Self {
+    pub(in crate::server) fn new(r: &mut JavaRandom, n: usize) -> Self {
         Self(
             (0..n)
                 .map(|_| {
@@ -80,7 +80,7 @@ impl Perlin {
     }
 
     /// `func_151601_a`: the noise at one point.
-    pub(super) fn at(&self, x: f64, z: f64) -> f64 {
+    pub(crate) fn at(&self, x: f64, z: f64) -> f64 {
         let mut sum = 0.0;
         let mut d = 1.0;
         for o in &self.0 {

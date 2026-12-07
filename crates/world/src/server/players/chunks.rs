@@ -38,9 +38,10 @@ impl Player {
             }))?;
         }
         let mut new: Vec<_> = (-view..=view)
-            .flat_map(|dz| (-view..=view).map(move |dx| (center.0 + dx, center.1 + dz)))
+            .flat_map(|dx| (-view..=view).map(move |dz| (center.0 + dx, center.1 + dz)))
             .filter(|c| !self.sent.contains(c))
             .collect();
+        world.load_chunks(&new);
         new.sort_by_key(|&(x, z)| (x - center.0).pow(2) + (z - center.1).pow(2));
         for (x, z) in new {
             self.sent.insert((x, z));

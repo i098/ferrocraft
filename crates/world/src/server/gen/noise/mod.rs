@@ -5,7 +5,7 @@
 //! Blocks are `ChunkPrimer` states (`id << 4 | meta`) at index `x << 12 | z << 8 | y`.
 
 mod perlin;
-mod simplex;
+pub(crate) mod simplex;
 mod surface;
 #[cfg(test)]
 mod tests;

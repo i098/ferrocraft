@@ -1,6 +1,7 @@
 //! World generation for non-flat worlds, ported from vanilla 1.8.9.
 
 pub mod carver;
+pub mod decorate;
 pub mod layer;
 pub mod noise;
 pub mod structure;

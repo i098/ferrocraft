@@ -220,17 +220,6 @@ pub(super) fn fill(r: &mut JavaRandom, table: &[Entry], slots: i32, count: i32) 
     items
 }
 
-/// The tile entity NBT of a container: `id` (`Chest`, `Trap`), `x`, `y`, `z` and `Items`.
-pub(super) fn container(id: &str, [x, y, z]: [i32; 3], items: Vec<Tag>) -> Compound {
-    vec![
-        ("id".into(), Tag::String(id.into())),
-        ("x".into(), Tag::Int(x)),
-        ("y".into(), Tag::Int(y)),
-        ("z".into(), Tag::Int(z)),
-        ("Items".into(), Tag::List(items)),
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

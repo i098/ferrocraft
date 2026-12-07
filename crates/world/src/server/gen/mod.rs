@@ -3,7 +3,6 @@
 pub mod carver;
 pub mod layer;
 pub mod noise;
-#[allow(dead_code, reason = "the populate hook of #1082 calls `Structures`")]
 pub mod structure;
 
 /// `WorldType` of a generated world. `Amplified` changes only the terrain heights, not the biomes.

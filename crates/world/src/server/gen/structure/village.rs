@@ -4,7 +4,7 @@ use ferrocraft_protocol::nbt::Tag;
 
 use super::{
     generate_pieces, loot,
-    piece::{find_intersecting, BBox, Base, Facing, AIR},
+    piece::{find_intersecting, tile, top, BBox, Base, Facing, AIR},
     Blocks, Ctx,
 };
 use crate::server::JavaRandom;
@@ -154,17 +154,6 @@ fn torch(f: Facing) -> u16 {
         }
 }
 
-/// `World.getTopSolidOrLiquidBlock`: above the top block that blocks movement and is no leaves.
-fn top(w: &dyn Blocks, x: i32, z: i32) -> i32 {
-    (0..256)
-        .rev()
-        .find(|&y| {
-            let id = w.get([x, y, z]) >> 4;
-            crate::shape::blocks_movement(id) && id != 18 && id != 161
-        })
-        .map_or(0, |y| y + 1)
-}
-
 #[derive(Clone, Copy, Debug)]
 enum Kind {
     /// `Well`, also the `Start` piece.
@@ -284,15 +273,7 @@ impl Piece {
         self.set(w, FURNACE, x, y, z, clip);
         let p = self.b.pos(x, y, z);
         if clip.contains(p) {
-            w.set_tile(
-                p,
-                vec![
-                    ("id".into(), Tag::String("Furnace".into())),
-                    ("x".into(), Tag::Int(p[0])),
-                    ("y".into(), Tag::Int(p[1])),
-                    ("z".into(), Tag::Int(p[2])),
-                ],
-            );
+            w.set_tile(p, tile("Furnace", p));
         }
     }
 

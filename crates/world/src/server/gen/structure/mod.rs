@@ -15,7 +15,7 @@ mod temple;
 mod tests;
 mod village;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use ferrocraft_protocol::nbt::Compound;
 
@@ -23,7 +23,8 @@ use super::{layer, WorldType};
 use crate::server::JavaRandom;
 use piece::BBox;
 
-/// World block access for population: states are `id << 4 | meta` at world coordinates.
+/// World block access for population: states are `id << 4 | meta` at world coordinates. For y
+/// outside `0..256`, `get` returns air and `set` and `set_tile` do nothing.
 pub trait Blocks {
     fn get(&self, p: [i32; 3]) -> u16;
     fn set(&mut self, p: [i32; 3], state: u16);
@@ -51,6 +52,15 @@ impl Ctx {
             .wrapping_add(self.seed)
             .wrapping_add(i64::from(salt));
         JavaRandom::new(s as u64)
+    }
+
+    /// `MapGenBase.generate`'s chunk random: the world seed mixed with chunk (`x`, `z`).
+    pub fn chunk_random(&self, x: i32, z: i32) -> JavaRandom {
+        let mut r = JavaRandom::new(self.seed as u64);
+        let (a, b) = (r.next_long(), r.next_long());
+        JavaRandom::new(
+            (i64::from(x).wrapping_mul(a) ^ i64::from(z).wrapping_mul(b) ^ self.seed) as u64,
+        )
     }
 
     /// The 1:1 biome id at block (`x`, `z`): `WorldChunkManager.getBiomeGenerator`.
@@ -138,11 +148,9 @@ const KINDS: [Kind; 5] = [
     Kind::Monument,
 ];
 
-/// One kind's `MapGenStructure.structureMap`: the chunks already looked at, and the starts in
-/// the order vanilla put them in the map.
+/// One kind's `MapGenStructure.structureMap`: the starts in the order vanilla put them in.
 #[derive(Default)]
 struct StartMap {
-    seen: HashSet<(i32, i32)>,
     starts: Vec<((i32, i32), Box<dyn Start>)>,
 }
 
@@ -165,32 +173,56 @@ impl StartMap {
 }
 
 /// The structure starts of one world, found when chunks are generated.
+#[allow(dead_code, reason = "the populate hook of #1082 calls `Structures`")]
 pub struct Structures {
     ctx: Ctx,
     /// `MapGenStronghold.structureCoords`, found on first use.
     strongholds: Option<Vec<(i32, i32)>>,
-    starts: HashMap<Kind, StartMap>,
+    /// The chunks every kind has looked at for a start.
+    seen: HashSet<(i32, i32)>,
+    /// Indexed by `Kind as usize`.
+    starts: [StartMap; 5],
     /// The chunks [`Self::generated`] ran for.
     chunks: HashSet<(i32, i32)>,
 }
 
+#[allow(dead_code, reason = "the populate hook of #1082 calls `Structures`")]
 impl Structures {
     pub fn new(seed: i64, world_type: WorldType) -> Self {
         Self {
             ctx: Ctx { seed, world_type },
             strongholds: None,
-            starts: HashMap::new(),
+            seen: HashSet::new(),
+            starts: Default::default(),
             chunks: HashSet::new(),
         }
     }
 
     /// `ChunkProviderGenerate.provideChunk`'s structure part for chunk (`cx`, `cz`): each kind's
-    /// `MapGenStructure.generate` finds the starts within `RANGE`. Call it in chunk generation
-    /// order: vanilla walks its starts in map order, which depends on the insertion order.
+    /// `MapGenStructure.recursiveGenerate` for every chunk within `RANGE`, in
+    /// `MapGenBase.generate` order. Call it in chunk generation order: vanilla walks its starts
+    /// in map order, which depends on the insertion order.
     pub(in crate::server) fn generated(&mut self, cx: i32, cz: i32) {
-        if self.chunks.insert((cx, cz)) {
-            for kind in KINDS {
-                self.carve(kind, cx, cz);
+        if !self.chunks.insert((cx, cz)) {
+            return;
+        }
+        let strongholds = self
+            .strongholds
+            .get_or_insert_with(|| stronghold::positions(&self.ctx));
+        for x in cx - RANGE..=cx + RANGE {
+            for z in cz - RANGE..=cz + RANGE {
+                if !self.seen.insert((x, z)) {
+                    continue;
+                }
+                let seed = self.ctx.chunk_random(x, z).0;
+                for kind in KINDS {
+                    // Each kind has its own `MapGenBase.rand`, seeded the same.
+                    let mut r = JavaRandom(seed);
+                    r.next_int_unbounded();
+                    if let Some(start) = start_at(&self.ctx, strongholds, kind, &mut r, x, z) {
+                        self.starts[kind as usize].starts.push(((x, z), start));
+                    }
+                }
             }
         }
     }
@@ -229,9 +261,7 @@ impl Structures {
     ) -> bool {
         let (x, z) = (cx * 16 + 8, cz * 16 + 8);
         let clip = BBox::xz(x, z, x + 15, z + 15);
-        let Some(map) = self.starts.get_mut(&kind) else {
-            return false;
-        };
+        let map = &mut self.starts[kind as usize];
         let hits = map.walk(|s| s.valid() && s.bb().intersects_xz(x, z, x + 15, z + 15));
         let mut any = false;
         for i in hits {
@@ -239,38 +269,12 @@ impl Structures {
         }
         any
     }
-
-    /// One kind's `MapGenStructure.recursiveGenerate` for every chunk within `RANGE` of chunk
-    /// (`cx`, `cz`), in `MapGenBase.generate` order.
-    fn carve(&mut self, kind: Kind, cx: i32, cz: i32) {
-        if kind == Kind::Stronghold && self.strongholds.is_none() {
-            self.strongholds = Some(stronghold::positions(&self.ctx));
-        }
-        let mut rng = JavaRandom::new(self.ctx.seed as u64);
-        let (a, b) = (rng.next_long(), rng.next_long());
-        let map = self.starts.entry(kind).or_default();
-        for x in cx - RANGE..=cx + RANGE {
-            for z in cz - RANGE..=cz + RANGE {
-                if !map.seen.insert((x, z)) {
-                    continue;
-                }
-                let s = i64::from(x).wrapping_mul(a) ^ i64::from(z).wrapping_mul(b) ^ self.ctx.seed;
-                let mut r = JavaRandom::new(s as u64);
-                r.next_int_unbounded();
-                if let Some(start) =
-                    start_at(&self.ctx, self.strongholds.as_deref(), kind, &mut r, x, z)
-                {
-                    map.starts.push(((x, z), start));
-                }
-            }
-        }
-    }
 }
 
 /// `canSpawnStructureAtCoords`, then `getStructureStart`, with the `MapGenBase` random.
 fn start_at(
     ctx: &Ctx,
-    strongholds: Option<&[(i32, i32)]>,
+    strongholds: &[(i32, i32)],
     kind: Kind,
     r: &mut JavaRandom,
     x: i32,
@@ -282,7 +286,7 @@ fn start_at(
         Kind::Village => village::can_spawn(ctx, x, z)
             .then(|| Box::new(village::Start::new(ctx, r, x, z)) as Box<dyn Start>),
         Kind::Stronghold => strongholds
-            .is_some_and(|s| s.contains(&(x, z)))
+            .contains(&(x, z))
             .then(|| Box::new(stronghold::Start::new(r, x, z)) as Box<dyn Start>),
         Kind::Temple => temple::can_spawn(ctx, x, z)
             .then(|| Box::new(temple::Start::new(ctx, r, x, z)) as Box<dyn Start>),
@@ -536,10 +540,10 @@ mod order_tests {
             let (gx0, gx1, gz0, gz1) = c.generate;
             for x in gx0..=gx1 {
                 for z in gz0..=gz1 {
-                    s.carve(Kind::Mineshaft, x, z);
+                    s.generated(x, z);
                 }
             }
-            let map = &s.starts[&Kind::Mineshaft];
+            let map = &s.starts[Kind::Mineshaft as usize];
             let keys: Vec<(i32, i32)> = map
                 .walk(|_| true)
                 .into_iter()

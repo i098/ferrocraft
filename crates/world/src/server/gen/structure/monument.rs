@@ -65,13 +65,9 @@ pub(super) struct Start {
 }
 
 impl Start {
-    /// `StartMonument.create`: its own random from the seed and chunk, not the `MapGenBase` one.
+    /// `StartMonument.create`: a fresh chunk random, not the `MapGenBase` one, which has drawn.
     pub fn new(ctx: &super::Ctx, cx: i32, cz: i32) -> Self {
-        let mut r = JavaRandom::new(ctx.seed as u64);
-        let (a, b) = (r.next_long(), r.next_long());
-        let mut r = JavaRandom::new(
-            (i64::from(cx).wrapping_mul(a) ^ i64::from(cz).wrapping_mul(b) ^ ctx.seed) as u64,
-        );
+        let mut r = ctx.chunk_random(cx, cz);
         let facing = Facing::random(&mut r);
         Self {
             main: Main::new(&mut r, cx * 16 + 8 - 29, cz * 16 + 8 - 29, facing),

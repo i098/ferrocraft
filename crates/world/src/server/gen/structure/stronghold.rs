@@ -7,7 +7,7 @@ use ferrocraft_protocol::nbt::Tag;
 use super::{
     below_sea, generate_pieces,
     loot::{self, e, Entry},
-    piece::{find_intersecting, BBox, Base, Facing, AIR},
+    piece::{find_intersecting, tile, BBox, Base, Facing, AIR},
     Blocks, Ctx,
 };
 use crate::server::JavaRandom;
@@ -1157,16 +1157,9 @@ impl Piece {
         if !placed && clip.contains(p) {
             self.kind = Kind::PortalRoom { spawner: true };
             w.set(p, 52 << 4);
-            w.set_tile(
-                p,
-                vec![
-                    ("id".into(), Tag::String("MobSpawner".into())),
-                    ("x".into(), Tag::Int(p[0])),
-                    ("y".into(), Tag::Int(p[1])),
-                    ("z".into(), Tag::Int(p[2])),
-                    ("EntityId".into(), Tag::String("Silverfish".into())),
-                ],
-            );
+            let mut t = tile("MobSpawner", p);
+            t.push(("EntityId".into(), Tag::String("Silverfish".into())));
+            w.set_tile(p, t);
         }
     }
 

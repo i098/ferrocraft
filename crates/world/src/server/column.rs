@@ -15,10 +15,15 @@ use ferrocraft_protocol::{
 use super::{
     bad,
     gen::{
-        noise::{Generator, NULL},
+        decorate::{
+            self,
+            area::{Area, Raw},
+        },
+        noise::{simplex::Perlin, Generator},
+        structure::Structures,
         WorldType,
     },
-    LevelInfo, World,
+    JavaRandom, LevelInfo, World,
 };
 use crate::region::{Chunk, Region};
 
@@ -45,24 +50,25 @@ struct Section {
 pub(super) struct Column {
     sections: Vec<Section>,
     biomes: Vec<u8>,
+    /// The tile entities of a generated chunk (chests and spawners of dungeons).
+    tiles: Vec<Tag>,
+    /// The entities of a generated chunk (structure villagers, witches and guardians).
+    entities: Vec<Tag>,
 }
 
-/// The noise generator of the world, made on first use, and the chunks it made.
+/// The noise generator, the seed, `BiomeGenBase.temperatureNoise` and the structures (`None`
+/// with `MapFeatures` off).
+type Gen = (Generator, i64, Perlin, Option<RefCell<Structures>>);
+
+/// The generator of the world, made on first use, the raw chunks that population reads and
+/// writes, and the finished chunks.
 /// shortcut: generated chunks stay in memory until a block breaks in them; add unloading with
 /// on-demand chunk loading.
 #[derive(Default)]
 pub(super) struct Generated {
-    generator: OnceCell<Option<Generator>>,
+    generator: OnceCell<Option<Gen>>,
+    raw: RefCell<HashMap<(i32, i32), Raw>>,
     chunks: RefCell<HashMap<(i32, i32), Column>>,
-}
-
-/// `Block.getLightOpacity` of the blocks that noise terrain holds.
-fn opacity(state: u16) -> i32 {
-    match state >> 4 {
-        0 | 10 | 11 | 111 => 0,
-        8 | 9 | 79 => 3,
-        _ => 15,
-    }
 }
 
 fn bytes(c: &Compound, key: &str, len: usize) -> io::Result<Vec<u8>> {
@@ -109,7 +115,12 @@ impl Column {
         sections.retain(|s| s.y < 16);
         sections.sort_by_key(|s| s.y);
         let biomes = bytes(level, "Biomes", 256).unwrap_or_else(|_| vec![0; 256]);
-        Ok(Self { sections, biomes })
+        Ok(Self {
+            sections,
+            biomes,
+            tiles: Vec::new(),
+            entities: Vec::new(),
+        })
     }
 
     /// `S21PacketChunkData.func_179756_a` for a full overworld chunk: the bitmask of the sections
@@ -163,17 +174,17 @@ impl Column {
                 sky_light,
             }],
             biomes: vec![1; 256],
+            tiles: Vec::new(),
+            entities: Vec::new(),
         }
     }
 
-    /// The `Chunk` of a `ChunkProviderGenerate` primer (`NULL` reads as air), with
+    /// The `Chunk` of a `ChunkProviderGenerate` primer after population, with
     /// `Chunk.generateSkylightMap` sky light. shortcut: no block light (lava) and no light
     /// spread sideways into caves; add both with the server lighting engine.
-    fn generated(blocks: &[u16; 65536], biomes: &[u8; 256]) -> Self {
-        let state = |x: usize, y: usize, z: usize| match blocks[x << 12 | z << 8 | y] {
-            NULL => 0,
-            s => s,
-        };
+    fn generated(raw: &Raw) -> Self {
+        let (blocks, biomes) = (&raw.blocks, &raw.biomes);
+        let state = |x: usize, y: usize, z: usize| blocks[x << 12 | z << 8 | y];
         let top = (0..256)
             .rev()
             .find(|&y| (0..256).any(|c| state(c & 15, y, c >> 4) != 0))
@@ -193,7 +204,7 @@ impl Column {
             for y in (0..(top + 1) << 4).rev() {
                 let s = &mut sections[y >> 4];
                 let i = (y & 15) << 8 | c;
-                let mut op = opacity(s.blocks[i]);
+                let mut op = decorate::opacity(s.blocks[i]);
                 if op == 0 && light != 15 {
                     op = 1;
                 }
@@ -207,6 +218,8 @@ impl Column {
         Self {
             sections,
             biomes: biomes.to_vec(),
+            tiles: raw.tiles.iter().cloned().map(Tag::Compound).collect(),
+            entities: raw.entities.iter().cloned().map(Tag::Compound).collect(),
         }
     }
 
@@ -259,8 +272,8 @@ impl Column {
             ("Sections".into(), Tag::List(sections)),
             ("Biomes".into(), bytes(&self.biomes)),
             ("HeightMap".into(), Tag::IntArray(height)),
-            ("Entities".into(), Tag::List(Vec::new())),
-            ("TileEntities".into(), Tag::List(Vec::new())),
+            ("Entities".into(), Tag::List(self.entities.clone())),
+            ("TileEntities".into(), Tag::List(self.tiles.clone())),
         ];
         let mut raw = Vec::new();
         Nbt {
@@ -270,6 +283,27 @@ impl Column {
         .write(&mut raw);
         raw
     }
+}
+
+/// The finished chunk `x`, `z`: `Chunk.populateChunk` runs the four populations that write into
+/// it, each with its 2x2 chunks made, then the chunk is lit.
+fn finish(raw: &mut HashMap<(i32, i32), Raw>, gen: &Gen, x: i32, z: i32) -> Column {
+    let (generator, seed, temperature, structures) = gen;
+    let mut area = Area {
+        chunks: raw,
+        generator,
+        temperature,
+    };
+    for (px, pz) in [(x - 1, z - 1), (x, z - 1), (x - 1, z), (x, z)] {
+        for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            area.chunk(px + dx, pz + dz);
+        }
+        if !std::mem::replace(&mut area.chunk(px, pz).populated, true) {
+            let mut s = structures.as_ref().map(RefCell::borrow_mut);
+            decorate::populate(&mut area, s.as_deref_mut(), *seed, px, pz);
+        }
+    }
+    Column::generated(area.chunk(x, z))
 }
 
 impl LevelInfo {
@@ -284,7 +318,7 @@ impl LevelInfo {
     }
 
     /// `ChunkProviderGenerate` for a `default`, `largeBiomes` or `amplified` world, else `None`.
-    fn generator(&self) -> Option<Generator> {
+    fn generator(&self) -> Option<Gen> {
         let Some(Tag::String(name)) = self.get("generatorName") else {
             return None;
         };
@@ -296,7 +330,16 @@ impl LevelInfo {
         .into_iter()
         .find(|(n, _)| n.eq_ignore_ascii_case(name))?
         .1;
-        Some(Generator::new(self.long("RandomSeed"), world_type))
+        let seed = self.long("RandomSeed");
+        let temperature = Perlin::new(&mut JavaRandom::new(1234), 1);
+        let features = !matches!(self.get("MapFeatures"), Some(Tag::Byte(0)));
+        let structures = features.then(|| RefCell::new(Structures::new(seed, world_type)));
+        Some((
+            Generator::new(seed, world_type),
+            seed,
+            temperature,
+            structures,
+        ))
     }
 }
 
@@ -338,14 +381,13 @@ impl World {
             return Ok(Some(f(&Column::flat())));
         }
         let g = &self.generated;
-        let Some(generator) = g.generator.get_or_init(|| self.info.generator()) else {
+        let Some(gen) = g.generator.get_or_init(|| self.info.generator()) else {
             return Ok(None);
         };
         let mut chunks = g.chunks.borrow_mut();
-        let column = chunks.entry((x, z)).or_insert_with(|| {
-            let (blocks, biomes) = generator.chunk(x, z);
-            Column::generated(&blocks, &biomes)
-        });
+        let column = chunks
+            .entry((x, z))
+            .or_insert_with(|| finish(&mut g.raw.borrow_mut(), gen, x, z));
         Ok(Some(f(column)))
     }
 
@@ -573,5 +615,85 @@ mod tests {
         let ids: Vec<u16> = (0..5).map(|y| chunk.block(7, y, 9) >> 4).collect();
         assert_eq!(ids, [7, 3, 3, 2, 0]);
         assert_eq!(Column::flat().top_block(15, 15), Some(3));
+    }
+}
+
+#[cfg(test)]
+mod oracle {
+    use super::*;
+
+    /// The saved chunks of the vanilla world in `dir`.
+    fn vanilla(dir: &str) -> HashMap<(i32, i32), Column> {
+        let mut out = HashMap::new();
+        for e in std::fs::read_dir(format!("{dir}/region")).unwrap() {
+            let path = e.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let p: Vec<i32> = name
+                .split('.')
+                .skip(1)
+                .take(2)
+                .map(|v| v.parse().unwrap())
+                .collect();
+            let region = Region::read(&std::fs::read(&path).unwrap()).unwrap();
+            for (rx, rz) in (0..32).flat_map(|a| (0..32).map(move |b| (a, b))) {
+                if let Some(c) = region.chunk(rx, rz) {
+                    let key = (p[0] * 32 + rx as i32, p[1] * 32 + rz as i32);
+                    out.insert(key, Column::parse(&c.nbt).unwrap());
+                }
+            }
+        }
+        out
+    }
+
+    fn state(c: &Column, i: usize) -> u16 {
+        c.sections
+            .iter()
+            .find(|s| usize::from(s.y) == i >> 12)
+            .map_or(0, |s| s.blocks[i & 4095])
+    }
+
+    /// Compares the finished chunks with a vanilla 1.8.9 world of the same seed and type:
+    /// `FC_VANILLA=<world dir> FC_SEED=<seed> FC_TYPE=default|largeBiomes|amplified`. Only chunks
+    /// with all eight neighbours saved are compared (vanilla populated them). The rest differ
+    /// where the vanilla server ticked after generation (flowing water) and in light-dependent
+    /// plants.
+    #[test]
+    #[ignore = "needs a vanilla world"]
+    fn matches_vanilla() {
+        let (Ok(dir), Ok(seed)) = (std::env::var("FC_VANILLA"), std::env::var("FC_SEED")) else {
+            return;
+        };
+        let world_type = match std::env::var("FC_TYPE").as_deref() {
+            Ok("largeBiomes") => WorldType::LargeBiomes,
+            Ok("amplified") => WorldType::Amplified,
+            _ => WorldType::Default,
+        };
+        let seed: i64 = seed.parse().unwrap();
+        let vanilla = vanilla(&dir);
+        let structures = RefCell::new(Structures::new(seed, world_type));
+        let temperature = Perlin::new(&mut JavaRandom::new(1234), 1);
+        let gen = (
+            Generator::new(seed, world_type),
+            seed,
+            temperature,
+            Some(structures),
+        );
+        let mut raw = HashMap::new();
+        let (mut same, mut all) = (0u64, 0u64);
+        let mut keys: Vec<_> = vanilla.keys().copied().collect();
+        keys.sort_unstable();
+        for (x, z) in keys {
+            if (-1..=1).all(|dx| (-1..=1).all(|dz| vanilla.contains_key(&(x + dx, z + dz)))) {
+                let ours = finish(&mut raw, &gen, x, z);
+                let theirs = &vanilla[&(x, z)];
+                all += 65536;
+                same += (0..65536)
+                    .filter(|&i| state(&ours, i) == state(theirs, i))
+                    .count() as u64;
+            }
+        }
+        let rate = same as f64 / all.max(1) as f64;
+        println!("same {same} of {all} ({:.4}%)", rate * 100.0);
+        assert!(rate > 0.999, "{rate}");
     }
 }

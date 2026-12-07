@@ -179,10 +179,10 @@ impl Column {
         }
     }
 
-    /// The `Chunk` of a `ChunkProviderGenerate` primer after population, with
-    /// `Chunk.generateSkylightMap` sky light. shortcut: no block light (lava) and no light
-    /// spread sideways into caves; add both with the server lighting engine.
-    fn generated(raw: &Raw) -> Self {
+    /// The `Chunk` of a `ChunkProviderGenerate` primer after population, with the sky light
+    /// `sky` (primer order). shortcut: no block light (lava); add it with the server lighting
+    /// engine.
+    fn generated(raw: &Raw, sky: &[u8]) -> Self {
         let (blocks, biomes) = (&raw.blocks, &raw.biomes);
         let state = |x: usize, y: usize, z: usize| blocks[x << 12 | z << 8 | y];
         let top = (0..256)
@@ -200,19 +200,10 @@ impl Column {
             })
             .collect();
         for c in 0..256 {
-            let mut light = 15;
-            for y in (0..(top + 1) << 4).rev() {
+            for y in 0..(top + 1) << 4 {
                 let s = &mut sections[y >> 4];
                 let i = (y & 15) << 8 | c;
-                let mut op = decorate::opacity(s.blocks[i]);
-                if op == 0 && light != 15 {
-                    op = 1;
-                }
-                light -= op.min(light);
-                if light == 0 {
-                    break;
-                }
-                s.sky_light[i >> 1] |= (light as u8) << ((i & 1) * 4);
+                s.sky_light[i >> 1] |= sky[(c & 15) << 12 | (c >> 4) << 8 | y] << ((i & 1) * 4);
             }
         }
         Self {
@@ -333,7 +324,69 @@ fn finish(raw: &mut HashMap<(i32, i32), Raw>, gen: &Gen, x: i32, z: i32) -> Colu
             load(&mut area, gen, x + dx, z + dz);
         }
     }
-    Column::generated(area.chunk(x, z))
+    let sky = sky_light(&area, x, z);
+    Column::generated(area.chunk(x, z), &sky)
+}
+
+/// Sky light of chunk `x`, `z` after population, in primer order (`x << 12 | z << 8 | y`):
+/// `Chunk.generateSkylightMap` down each column of the 3x3 chunks around it, then
+/// `World.checkLight` spreads it sideways and down, each step less the block's opacity (at
+/// least 1), so light under a canopy comes in from the open columns around it (#1107).
+fn sky_light(area: &Area, x: i32, z: i32) -> Vec<u8> {
+    const W: usize = 48;
+    let idx = |bx: usize, bz: usize, y: usize| (bx * W + bz) << 8 | y;
+    let mut op = vec![0u8; W * W * 256];
+    for (dx, dz) in (0..3).flat_map(|a| (0..3).map(move |b| (a, b))) {
+        let Some(c) = area.chunks.get(&(x - 1 + dx as i32, z - 1 + dz as i32)) else {
+            continue;
+        };
+        for (i, &b) in c.blocks.iter().enumerate() {
+            op[idx(dx << 4 | i >> 12, dz << 4 | (i >> 8 & 15), i & 255)] =
+                decorate::opacity(b) as u8;
+        }
+    }
+    let mut light = vec![0u8; W * W * 256];
+    let mut queue: [Vec<usize>; 16] = Default::default();
+    for col in 0..W * W {
+        let mut l = 15u8;
+        for y in (1..256).rev() {
+            let i = col << 8 | y;
+            let k = if op[i] == 0 && l != 15 { 1 } else { op[i] };
+            l = l.saturating_sub(k);
+            if l == 0 {
+                break;
+            }
+            light[i] = l;
+            queue[l as usize].push(i);
+        }
+    }
+    for l in (2..16).rev() {
+        while let Some(i) = queue[l].pop() {
+            if light[i] as usize != l {
+                continue;
+            }
+            let (col, y) = (i >> 8, i & 255);
+            let (bx, bz) = (col / W, col % W);
+            let near = [
+                (bx > 0).then(|| i - (W << 8)),
+                (bx + 1 < W).then(|| i + (W << 8)),
+                (bz > 0).then(|| i - 256),
+                (bz + 1 < W).then(|| i + 256),
+                (y > 0).then(|| i - 1),
+                (y < 255).then(|| i + 1),
+            ];
+            for n in near.into_iter().flatten() {
+                let v = (l as u8).saturating_sub(op[n].max(1));
+                if v > light[n] {
+                    light[n] = v;
+                    queue[v as usize].push(n);
+                }
+            }
+        }
+    }
+    (0..65536)
+        .map(|i| light[idx(16 | i >> 12, 16 | (i >> 8 & 15), i & 255)])
+        .collect()
 }
 
 impl LevelInfo {
@@ -731,6 +784,13 @@ mod oracle {
             .map_or(0, |s| s.blocks[i & 4095])
     }
 
+    fn sky(c: &Column, i: usize) -> u8 {
+        c.sections
+            .iter()
+            .find(|s| usize::from(s.y) == i >> 12)
+            .map_or(15, |s| s.sky_light[(i & 4095) >> 1] >> ((i & 1) * 4) & 15)
+    }
+
     fn nbt(path: &std::path::Path) -> Nbt {
         let mut out = Vec::new();
         std::io::Read::read_to_end(
@@ -845,7 +905,7 @@ mod oracle {
         );
         let mut raw = HashMap::new();
         replay(&dir, world_type, &gen, &mut raw);
-        let (mut same, mut all) = (0u64, 0u64);
+        let (mut same, mut all, mut lit) = (0u64, 0u64, 0u64);
         let mut keys: Vec<_> = vanilla.keys().copied().collect();
         keys.sort_unstable();
         for (x, z) in keys {
@@ -860,6 +920,9 @@ mod oracle {
                     .filter(|&i| state(&ours, i) != state(theirs, i))
                     .collect();
                 same += 65536 - diff.len() as u64;
+                lit += (0..65536)
+                    .filter(|&i| sky(&ours, i) == sky(theirs, i))
+                    .count() as u64;
                 if let Some(&i) = diff.first() {
                     let (y, z0, x0) = (i >> 8, (i >> 4) & 15, i & 15);
                     println!(
@@ -874,7 +937,10 @@ mod oracle {
             }
         }
         let rate = same as f64 / all.max(1) as f64;
+        let light = lit as f64 / all.max(1) as f64;
         println!("same {same} of {all} ({:.4}%)", rate * 100.0);
+        println!("same sky light {lit} of {all} ({:.4}%)", light * 100.0);
         assert!(rate > 0.99999, "{rate}");
+        assert!(light > 0.999, "sky light {light}");
     }
 }

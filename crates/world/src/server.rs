@@ -7,6 +7,7 @@
 //! block ticks or entities yet.
 
 mod column;
+mod lan;
 mod players;
 
 pub use players::LocalChannel;
@@ -30,7 +31,7 @@ use ferrocraft_protocol::{
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 
 use crate::region::Region;
-use players::Player;
+use players::{Player, Seen};
 
 /// `MinecraftServer.run` ticks once per 50 ms.
 const TICK_MS: u64 = 50;
@@ -300,6 +301,17 @@ pub struct Server {
     paused: Arc<AtomicBool>,
     thread: thread::JoinHandle<io::Result<Stats>>,
     joins: mpsc::Sender<Player>,
+    lans: mpsc::Sender<lan::Lan>,
+    /// `level.dat` `LevelName`, for the LAN announcement.
+    level_name: String,
+    /// `IntegratedServer.getPublic`: open to LAN.
+    public: bool,
+}
+
+/// The new connections that the server thread takes in each tick.
+struct Inbox {
+    joins: mpsc::Receiver<Player>,
+    lans: mpsc::Receiver<lan::Lan>,
 }
 
 impl Server {
@@ -311,6 +323,11 @@ impl Server {
         let paused = Arc::new(AtomicBool::new(false));
         let (loaded, wait) = mpsc::channel();
         let (joins, joined) = mpsc::channel();
+        let (lans, lan_rx) = mpsc::channel();
+        let inbox = Inbox {
+            joins: joined,
+            lans: lan_rx,
+        };
         let (flag, pause) = (Arc::clone(&running), Arc::clone(&paused));
         let thread = thread::Builder::new()
             .name("Server thread".into())
@@ -318,7 +335,11 @@ impl Server {
                 let gone = |_| io::Error::other("Server::start stopped waiting for the load");
                 let mut world = match World::load(&dir) {
                     Ok(w) => {
-                        loaded.send(Ok(())).map_err(gone)?;
+                        let name = match w.info.get("LevelName") {
+                            Some(Tag::String(s)) => s.clone(),
+                            _ => String::new(),
+                        };
+                        loaded.send(Ok(name)).map_err(gone)?;
                         w
                     }
                     Err(e) => {
@@ -326,14 +347,17 @@ impl Server {
                         return Err(io::Error::other("world load failed"));
                     }
                 };
-                run(&mut world, &flag, &pause, &joined)
+                run(&mut world, &flag, &pause, &inbox)
             })?;
         match wait.recv() {
-            Ok(Ok(())) => Ok(Self {
+            Ok(Ok(level_name)) => Ok(Self {
                 running,
                 paused,
                 thread,
                 joins,
+                lans,
+                level_name,
+                public: false,
             }),
             Ok(Err(e)) => Err(e),
             Err(_) => Err(io::Error::other("server thread ended during load")),
@@ -352,6 +376,24 @@ impl Server {
             to_server,
             from_server,
         })
+    }
+
+    /// `IntegratedServer.shareToLAN`: listen on a free port, announce `<host> - <world>` on the
+    /// LAN and give new players `game_type`. Returns the port.
+    // shortcut: `allowCommands` is not kept, as the server has no commands yet.
+    pub fn open_to_lan(&mut self, host: &str, game_type: i32, view: i32) -> io::Result<u16> {
+        let lan = lan::Lan::open(&format!("{host} - {}", self.level_name), game_type, view)?;
+        let port = lan.port()?;
+        self.lans
+            .send(lan)
+            .map_err(|_| io::Error::other("server thread ended"))?;
+        self.public = true;
+        Ok(port)
+    }
+
+    /// `IntegratedServer.getPublic`.
+    pub fn is_public(&self) -> bool {
+        self.public
     }
 
     /// `IntegratedServer.isGamePaused`: the client's `Minecraft.isGamePaused`, read each tick.
@@ -373,7 +415,7 @@ fn run(
     world: &mut World,
     running: &AtomicBool,
     paused: &AtomicBool,
-    joins: &mpsc::Receiver<Player>,
+    inbox: &Inbox,
 ) -> io::Result<Stats> {
     let start = Instant::now();
     let start_time = world.day_time;
@@ -381,6 +423,8 @@ fn run(
     let mut last = Instant::now();
     let mut behind = 0u64;
     let mut players: Vec<Player> = Vec::new();
+    let mut lan: Option<lan::Lan> = None;
+    let mut next_id = 1;
     let mut was_paused = false;
     while running.load(Ordering::Acquire) {
         let now = Instant::now();
@@ -393,7 +437,7 @@ fn run(
             }
             let t = Instant::now();
             world.tick();
-            players.extend(joins.try_iter());
+            take_in(inbox, &mut lan, &mut players, &mut next_id);
             network_tick(world, &mut players);
             ticks += 1;
             max_tick = max_tick.max(t.elapsed());
@@ -433,17 +477,42 @@ fn skip_paused(world: &mut World, players: &[Player], paused: &AtomicBool, was: 
     now
 }
 
+/// `NetworkSystem.networkTick`: the new local and LAN connections get the next entity ids.
+fn take_in(
+    inbox: &Inbox,
+    lan: &mut Option<lan::Lan>,
+    players: &mut Vec<Player>,
+    next_id: &mut i32,
+) {
+    if let Some(l) = inbox.lans.try_iter().last() {
+        *lan = Some(l);
+    }
+    let mut fresh: Vec<Player> = inbox.joins.try_iter().collect();
+    if let Some(l) = lan {
+        l.tick(&mut fresh);
+    }
+    for mut p in fresh {
+        p.eid = *next_id;
+        *next_id += 1;
+        players.push(p);
+    }
+}
+
 /// `NetworkSystem.networkTick`: a failed connection drops only that player, and
-/// `playerLoggedOut` keeps its position for the next save.
+/// `playerLoggedOut` keeps its position for the next save. Then each client gets the moves of
+/// the players as they stood at the start of the tick.
 fn network_tick(world: &mut World, players: &mut Vec<Player>) {
-    players.retain_mut(|p| match p.tick(world) {
-        Ok(()) => true,
-        Err(e) => {
-            eprintln!("A player lost connection: {e}");
-            p.save(world);
-            false
-        }
-    });
+    let seen: Vec<Seen> = players.iter().filter_map(Player::seen).collect();
+    players.retain_mut(
+        |p| match p.tick(world).and_then(|()| p.sync_others(&seen)) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("A player lost connection: {e}");
+                p.save(world);
+                false
+            }
+        },
+    );
 }
 
 /// `saveAllPlayerData`, then `saveAllWorlds`.

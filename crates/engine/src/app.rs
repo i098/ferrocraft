@@ -14,6 +14,7 @@ mod debug_overlay;
 mod equip;
 mod events;
 mod input;
+mod lan;
 mod leash;
 mod limbs;
 mod mod_boot;

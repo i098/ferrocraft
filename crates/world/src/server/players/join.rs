@@ -17,19 +17,26 @@ impl Player {
     /// `NetHandlerLoginServer.tryAcceptPlayer`, then `initializeConnectionToPlayer` and
     /// `updateTimeAndWeatherForPlayer`.
     pub(super) fn join(&mut self, name: &str, world: &World) -> io::Result<()> {
+        self.uuid = offline_uuid(name);
+        self.name = name.to_owned();
         self.send(&login::clientbound::Packet::from(
             login::clientbound::LoginSuccess {
-                uuid: offline_uuid(name),
+                uuid: uuid_string(self.uuid),
                 username: name.to_owned(),
             },
         ))?;
         self.state = State::Play;
         let info = &world.info;
-        let player = match info.get("Player") {
-            Some(Tag::Compound(p)) => Some(p),
-            _ => None,
+        let saved = match self.guest {
+            Some(_) => self.read_guest(world),
+            None => match info.get("Player") {
+                Some(Tag::Compound(p)) => Some(p.clone()),
+                _ => None,
+            },
         };
-        let (join, game_type) = join_game(world, player);
+        let player = saved.as_ref();
+        let (join, game_type) = join_game(world, player, self.guest, self.eid);
+        self.game_type = game_type;
         let difficulty = join.difficulty;
         self.send(&cb::Packet::from(join))?;
         self.send(&cb::Packet::from(cb::ServerDifficulty { difficulty }))?;
@@ -77,13 +84,18 @@ impl Player {
     }
 }
 
-/// The `JoinGame` packet and the game type of the player (`Data.Player.playerGameType`, else the
-/// level's `GameType`).
-fn join_game(world: &World, player: Option<&Compound>) -> (cb::JoinGame, i32) {
+/// `ServerConfigurationManager.setPlayerGameTypeBasedOnOther`: the saved game type, else the one
+/// of `shareToLAN` for a guest, else the level's `GameType`.
+fn join_game(
+    world: &World,
+    player: Option<&Compound>,
+    guest: Option<i32>,
+    entity_id: i32,
+) -> (cb::JoinGame, i32) {
     let info = &world.info;
     let game_type = match player.and_then(|p| get(p, "playerGameType")) {
         Some(Tag::Int(g)) => *g,
-        _ => info.int("GameType"),
+        _ => guest.unwrap_or_else(|| info.int("GameType")),
     };
     let mut gamemode = game_type.clamp(0, 3) as u8;
     if info.flag("hardcore") {
@@ -98,7 +110,7 @@ fn join_game(world: &World, player: Option<&Compound>) -> (cb::JoinGame, i32) {
         _ => "default".into(),
     };
     let join = cb::JoinGame {
-        entity_id: 1,
+        entity_id,
         gamemode,
         dimension: 0,
         difficulty,
@@ -155,11 +167,16 @@ pub(super) fn time_update(world: &World) -> cb::Packet {
 }
 
 /// `EntityPlayer.getOfflineUUID`: `UUID.nameUUIDFromBytes("OfflinePlayer:" + name)`.
-fn offline_uuid(name: &str) -> String {
+fn offline_uuid(name: &str) -> u128 {
     let mut b = md5::compute(format!("OfflinePlayer:{name}")).0;
     b[6] = b[6] & 0x0f | 0x30;
     b[8] = b[8] & 0x3f | 0x80;
-    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    u128::from_be_bytes(b)
+}
+
+/// `UUID.toString`.
+pub(super) fn uuid_string(uuid: u128) -> String {
+    let h = format!("{uuid:032x}");
     format!(
         "{}-{}-{}-{}-{}",
         &h[..8],
@@ -188,7 +205,7 @@ mod tests {
     fn offline_uuid_matches_java() {
         // `UUID.nameUUIDFromBytes("OfflinePlayer:Notch".getBytes(UTF_8))` on a real JVM.
         assert_eq!(
-            offline_uuid("Notch"),
+            uuid_string(offline_uuid("Notch")),
             "b50ad385-829d-3141-a216-7e7d7539ba7f"
         );
     }

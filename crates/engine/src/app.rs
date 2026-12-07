@@ -1607,7 +1607,10 @@ impl App {
         match &self.game.inv.open {
             Some(w) if matches!(w.kind, world::inventory::Kind::Horse(_)) => {
                 let e = self.game.entities.get(w.horse?)?;
-                Some(entity_draw(e, frac, None, None, false, false))
+                // `ModelHorse` draws the reins and the raised stirrups under any rider.
+                let ridden = self.game.vehicle == Some(e.id)
+                    || self.game.entities.iter().any(|o| o.vehicle == Some(e.id));
+                Some(entity_draw(e, frac, None, None, false, ridden))
             }
             _ => self.self_draw(frac),
         }

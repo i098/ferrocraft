@@ -350,25 +350,7 @@ fn layer(version: i32, s: &str, below: i32) -> Option<Layer> {
         }
         height = height.max(0);
     }
-    let name = parts[parts.len() - 1];
-    let (block, meta) = if version < 3 {
-        let p: Vec<&str> = name.splitn(2, ':').collect();
-        let meta = match p.get(1) {
-            Some(m) => m.parse::<i32>().ok()?,
-            None => 0,
-        };
-        (block_by_id(p[0].parse().ok()?), meta)
-    } else {
-        let p: Vec<&str> = name.splitn(3, ':').collect();
-        let meta_at = |i: usize| p.get(i).map_or(Some(0), |m| m.parse::<i32>().ok());
-        match (p.len() > 1)
-            .then(|| block_by_name(&format!("{}:{}", p[0], p[1])))
-            .flatten()
-        {
-            Some(b) => (b, meta_at(2)?),
-            None => (block_by_name(p[0])?, meta_at(1)?),
-        }
-    };
+    let (block, meta) = block_meta(version, parts[parts.len() - 1])?;
     let meta = if block == 0 || !(0..=15).contains(&meta) {
         0
     } else {
@@ -380,6 +362,27 @@ fn layer(version: i32, s: &str, below: i32) -> Option<Layer> {
         block,
         meta,
     })
+}
+
+/// The `block:meta` part of a layer: a number id before version 3, else a registry name.
+fn block_meta(version: i32, name: &str) -> Option<(u16, i32)> {
+    if version < 3 {
+        let p: Vec<&str> = name.splitn(2, ':').collect();
+        let meta = match p.get(1) {
+            Some(m) => m.parse::<i32>().ok()?,
+            None => 0,
+        };
+        return Some((block_by_id(p[0].parse().ok()?), meta));
+    }
+    let p: Vec<&str> = name.splitn(3, ':').collect();
+    let meta_at = |i: usize| p.get(i).map_or(Some(0), |m| m.parse::<i32>().ok());
+    match (p.len() > 1)
+        .then(|| block_by_name(&format!("{}:{}", p[0], p[1])))
+        .flatten()
+    {
+        Some(b) => Some((b, meta_at(2)?)),
+        None => Some((block_by_name(p[0])?, meta_at(1)?)),
+    }
 }
 
 /// `FlatGeneratorInfo.func_180716_a`: the layers, `None` when one does not parse or none is given.
@@ -420,38 +423,41 @@ impl FlatInfo {
             biome = int_or(parts[i], biome);
             i += 1;
         }
-        let mut features = Vec::new();
-        if version > 0 && parts.len() > i {
-            for f in java_split(&parts[i].to_lowercase(), ',') {
-                let (name, opts) = match f.split_once('(') {
-                    Some((n, o)) => (n, Some(o)),
-                    None => (f, None),
-                };
-                if name.is_empty() {
-                    continue;
-                }
-                let mut map = Vec::new();
-                if let Some(o) = opts
-                    .filter(|o| o.len() > 1)
-                    .and_then(|o| o.strip_suffix(')'))
-                {
-                    for kv in java_split(o, ' ') {
-                        if let Some((k, v)) = kv.split_once('=') {
-                            put(&mut map, k.into(), v.into());
-                        }
-                    }
-                }
-                put(&mut features, name.into(), map);
-            }
-        } else {
-            features.push(("village".into(), Vec::new()));
-        }
+        let features = match parts.get(i) {
+            Some(f) if version > 0 => features(f),
+            _ => vec![("village".into(), Vec::new())],
+        };
         FlatInfo {
             layers,
             biome,
             features,
         }
     }
+}
+
+/// The structures part: `name(key=value key=value),name`, lower-cased.
+fn features(s: &str) -> Map<Map<String>> {
+    let mut out = Vec::new();
+    for f in java_split(&s.to_lowercase(), ',') {
+        let (name, opts) = match f.split_once('(') {
+            Some((n, o)) => (n, Some(o)),
+            None => (f, None),
+        };
+        if name.is_empty() {
+            continue;
+        }
+        let mut map = Vec::new();
+        let inner = opts
+            .filter(|o| o.len() > 1)
+            .and_then(|o| o.strip_suffix(')'));
+        for kv in inner.map(|o| java_split(o, ' ')).unwrap_or_default() {
+            if let Some((k, v)) = kv.split_once('=') {
+                put(&mut map, k.into(), v.into());
+            }
+        }
+        put(&mut out, name.into(), map);
+    }
+    out
 }
 
 impl std::fmt::Display for FlatInfo {

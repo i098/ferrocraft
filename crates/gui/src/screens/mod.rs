@@ -10,6 +10,8 @@ mod connecting;
 mod create_world;
 mod death;
 mod disconnect;
+mod flat_info;
+mod flat_world;
 mod language;
 mod link;
 mod multiplayer;

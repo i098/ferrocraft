@@ -18,7 +18,14 @@ pub(super) struct BBox {
 }
 
 impl BBox {
-    pub const fn new(min_x: i32, min_y: i32, min_z: i32, max_x: i32, max_y: i32, max_z: i32) -> Self {
+    pub const fn new(
+        min_x: i32,
+        min_y: i32,
+        min_z: i32,
+        max_x: i32,
+        max_y: i32,
+        max_z: i32,
+    ) -> Self {
         Self {
             min_x,
             min_y,
@@ -44,16 +51,51 @@ impl BBox {
     pub fn rotated(p: [i32; 3], o: [i32; 3], s: [i32; 3], facing: Facing) -> Self {
         let ([x, y, z], [ox, oy, oz], [sx, sy, sz]) = (p, o, s);
         match facing {
-            Facing::North => Self::new(x + ox, y + oy, z - sz + 1 + oz, x + sx - 1 + ox, y + sy - 1 + oy, z + oz),
-            Facing::South => Self::new(x + ox, y + oy, z + oz, x + sx - 1 + ox, y + sy - 1 + oy, z + sz - 1 + oz),
-            Facing::West => Self::new(x - sz + 1 + oz, y + oy, z + ox, x + oz, y + sy - 1 + oy, z + sx - 1 + ox),
-            Facing::East => Self::new(x + oz, y + oy, z + ox, x + sz - 1 + oz, y + sy - 1 + oy, z + sx - 1 + ox),
+            Facing::North => Self::new(
+                x + ox,
+                y + oy,
+                z - sz + 1 + oz,
+                x + sx - 1 + ox,
+                y + sy - 1 + oy,
+                z + oz,
+            ),
+            Facing::South => Self::new(
+                x + ox,
+                y + oy,
+                z + oz,
+                x + sx - 1 + ox,
+                y + sy - 1 + oy,
+                z + sz - 1 + oz,
+            ),
+            Facing::West => Self::new(
+                x - sz + 1 + oz,
+                y + oy,
+                z + ox,
+                x + oz,
+                y + sy - 1 + oy,
+                z + sx - 1 + ox,
+            ),
+            Facing::East => Self::new(
+                x + oz,
+                y + oy,
+                z + ox,
+                x + sz - 1 + oz,
+                y + sy - 1 + oy,
+                z + sx - 1 + ox,
+            ),
         }
     }
 
     /// `func_175899_a`: the box spanned by two corners in any order.
     pub fn corners(a: [i32; 3], b: [i32; 3]) -> Self {
-        Self::new(a[0].min(b[0]), a[1].min(b[1]), a[2].min(b[2]), a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2]))
+        Self::new(
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].min(b[2]),
+            a[0].max(b[0]),
+            a[1].max(b[1]),
+            a[2].max(b[2]),
+        )
     }
 
     pub fn intersects(&self, o: &Self) -> bool {
@@ -91,7 +133,12 @@ impl BBox {
 
     /// `isVecInside`.
     pub fn contains(&self, [x, y, z]: [i32; 3]) -> bool {
-        x >= self.min_x && x <= self.max_x && z >= self.min_z && z <= self.max_z && y >= self.min_y && y <= self.max_y
+        x >= self.min_x
+            && x <= self.max_x
+            && z >= self.min_z
+            && z <= self.max_z
+            && y >= self.min_y
+            && y <= self.max_y
     }
 
     pub fn len_x(&self) -> i32 {
@@ -200,7 +247,11 @@ pub(super) struct Base {
 }
 
 /// `findIntersecting`: the first piece of `pieces` whose box intersects `bb`.
-pub(super) fn find_intersecting<'a, T>(pieces: &'a [T], bb: &BBox, base: impl Fn(&T) -> &Base) -> Option<&'a T> {
+pub(super) fn find_intersecting<'a, T>(
+    pieces: &'a [T],
+    bb: &BBox,
+    base: impl Fn(&T) -> &Base,
+) -> Option<&'a T> {
     pieces.iter().find(|p| base(p).bb.intersects(bb))
 }
 
@@ -254,79 +305,32 @@ impl Base {
 
     /// `getMetadataWithOffset`: block `id`'s `meta` turned with the piece.
     pub fn meta(&self, id: u16, meta: i32) -> i32 {
-        use Facing::*;
-        let f = self.facing;
-        // Direction indexes (2 N, 3 S, 4 W, 5 E) turned to the piece: pistons, levers, dispensers, ladders.
-        let index_turn = |m: i32| match (f, m) {
-            (Some(South), 2) => 3,
-            (Some(South), 3) => 2,
-            (Some(West), 2) => 4,
-            (Some(West), 3) => 5,
-            (Some(West), 4) => 2,
-            (Some(West), 5) => 3,
-            (Some(East), 2) => 5,
-            (Some(East), 3) => 4,
-            (Some(East), 4) => 2,
-            (Some(East), 5) => 3,
-            _ => m,
+        // Row per piece facing: South, West, East. North and no facing keep `meta`.
+        let f = match self.facing {
+            Some(Facing::South) => 0,
+            Some(Facing::West) => 1,
+            Some(Facing::East) => 2,
+            _ => return meta,
         };
         match id {
-            66 => match f {
-                Some(West | East) => i32::from(meta != 1),
-                _ => meta,
-            },
-            64 | 71 | 193..=197 => match (f, meta) {
-                (Some(South), 0) => 2,
-                (Some(South), 2) => 0,
-                (Some(West), _) => (meta + 1) & 3,
-                (Some(East), _) => (meta + 3) & 3,
-                _ => meta,
-            },
-            67 | 53 | 114 | 109 | 128 => match (f, meta) {
-                (Some(South), 2) => 3,
-                (Some(South), 3) => 2,
-                (Some(West), 0) => 2,
-                (Some(West), 1) => 3,
-                (Some(West), 2) => 0,
-                (Some(West), 3) => 1,
-                (Some(East), 0) => 2,
-                (Some(East), 1) => 3,
-                (Some(East), 2) => 1,
-                (Some(East), 3) => 0,
-                _ => meta,
-            },
-            65 => index_turn(meta),
-            77 => match (f, meta) {
-                (Some(South), 3) => 4,
-                (Some(South), 4) => 3,
-                (Some(West | East), 3) => if f == Some(West) { 1 } else { 2 },
-                (Some(West | East), 4) => if f == Some(West) { 2 } else { 1 },
-                (Some(West | East), 2) => 3,
-                (Some(West | East), 1) => 4,
-                _ => meta,
-            },
+            66 if f == 0 => meta,
+            66 => i32::from(meta != 1),
+            64 | 71 | 193..=197 => [
+                remap(meta, 0, &[2, 1, 0, 3]),
+                (meta + 1) & 3,
+                (meta + 3) & 3,
+            ][f],
+            67 | 53 | 114 | 109 | 128 => remap(meta, 0, &STAIRS[f]),
+            // Ladders, and pistons/dispensers (`Direction.getById`: only ids 2..=5 turn).
+            65 | 33 | 29 | 69 | 23 => remap(meta, 2, &INDEX[f]),
+            77 => remap(meta, 1, &LEVER[f]),
             // Tripwire hooks and `BlockDirectional`: beds, cocoa, fence gates, pumpkins, diodes.
             131 | 26 | 127 | 107 | 183..=187 | 86 | 91 | 93 | 94 | 149 | 150 => {
-                let d = Facing::from_horizontal(meta);
-                match (f, d) {
-                    (Some(South), North | South) => d.opposite().horizontal(),
-                    (Some(West), North) => West.horizontal(),
-                    (Some(West), South) => East.horizontal(),
-                    (Some(West), West) => North.horizontal(),
-                    (Some(West), East) => South.horizontal(),
-                    (Some(East), North) => East.horizontal(),
-                    (Some(East), South) => West.horizontal(),
-                    (Some(East), West) => North.horizontal(),
-                    (Some(East), East) => South.horizontal(),
-                    _ => meta,
+                match DIRECTIONAL[f][(meta & 3) as usize] {
+                    -1 => meta,
+                    t => t,
                 }
             }
-            33 | 29 | 69 | 23 => match (f, meta) {
-                // `Direction.getById(type)`: only the horizontal ids 2..=5 turn here.
-                (Some(South), 2 | 3) => index_turn(meta),
-                (Some(West | East), _) => index_turn(meta),
-                _ => meta,
-            },
             _ => meta,
         }
     }
@@ -350,7 +354,13 @@ impl Base {
     }
 
     /// `fillWithAir`.
-    pub fn air(&self, w: &mut dyn Blocks, clip: &BBox, [x0, y0, z0]: [i32; 3], [x1, y1, z1]: [i32; 3]) {
+    pub fn air(
+        &self,
+        w: &mut dyn Blocks,
+        clip: &BBox,
+        [x0, y0, z0]: [i32; 3],
+        [x1, y1, z1]: [i32; 3],
+    ) {
         for y in y0..=y1 {
             for x in x0..=x1 {
                 for z in z0..=z1 {
@@ -386,7 +396,10 @@ impl Base {
     }
 
     /// `fillWithRandomizedBlocks`: `pick(rand, x, y, z, shell)` chooses each state.
-    #[allow(clippy::too_many_arguments, reason = "mirrors vanilla fillWithRandomizedBlocks")]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors vanilla fillWithRandomizedBlocks"
+    )]
     pub fn fill_random(
         &self,
         w: &mut dyn Blocks,
@@ -412,7 +425,10 @@ impl Base {
     }
 
     /// `func_175805_a` (`randomlyFillWithBlocks`): each cell placed when `nextFloat() <= chance`.
-    #[allow(clippy::too_many_arguments, reason = "mirrors vanilla randomlyFillWithBlocks")]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors vanilla randomlyFillWithBlocks"
+    )]
     pub fn fill_chance(
         &self,
         w: &mut dyn Blocks,
@@ -439,15 +455,36 @@ impl Base {
     }
 
     /// `randomlyPlaceBlock`.
-    #[allow(clippy::too_many_arguments, reason = "mirrors vanilla randomlyPlaceBlock")]
-    pub fn place_chance(&self, w: &mut dyn Blocks, clip: &BBox, r: &mut JavaRandom, chance: f32, x: i32, y: i32, z: i32, state: u16) {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors vanilla randomlyPlaceBlock"
+    )]
+    pub fn place_chance(
+        &self,
+        w: &mut dyn Blocks,
+        clip: &BBox,
+        r: &mut JavaRandom,
+        chance: f32,
+        x: i32,
+        y: i32,
+        z: i32,
+        state: u16,
+    ) {
         if r.next_float() < chance {
             self.set(w, state, x, y, z, clip);
         }
     }
 
     /// `randomlyRareFillWithBlocks`: the half ellipsoid in the box.
-    pub fn ellipsoid(&self, w: &mut dyn Blocks, clip: &BBox, [x0, y0, z0]: [i32; 3], [x1, y1, z1]: [i32; 3], state: u16, keep_air: bool) {
+    pub fn ellipsoid(
+        &self,
+        w: &mut dyn Blocks,
+        clip: &BBox,
+        [x0, y0, z0]: [i32; 3],
+        [x1, y1, z1]: [i32; 3],
+        state: u16,
+        keep_air: bool,
+    ) {
         let fx = (x1 - x0 + 1) as f32;
         let fy = (y1 - y0 + 1) as f32;
         let fz = (z1 - z0 + 1) as f32;
@@ -530,8 +567,21 @@ impl Base {
 
     /// `generateChestContents`: a chest at local (`x`, `y`, `z`) turned like `BlockChest.correctFacing`,
     /// filled with `count` draws from `table`. False when outside `clip` or a chest is there.
-    #[allow(clippy::too_many_arguments, reason = "mirrors vanilla generateChestContents")]
-    pub fn chest(&self, w: &mut dyn Blocks, clip: &BBox, r: &mut JavaRandom, x: i32, y: i32, z: i32, table: &[loot::Entry], count: i32) -> bool {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors vanilla generateChestContents"
+    )]
+    pub fn chest(
+        &self,
+        w: &mut dyn Blocks,
+        clip: &BBox,
+        r: &mut JavaRandom,
+        x: i32,
+        y: i32,
+        z: i32,
+        table: &[loot::Entry],
+        count: i32,
+    ) -> bool {
         let p = self.pos(x, y, z);
         if !clip.contains(p) || w.get(p) >> 4 == 54 {
             return false;
@@ -543,8 +593,20 @@ impl Base {
     }
 
     /// `generateDispenserContents`: `meta` is turned with the piece first.
-    #[allow(clippy::too_many_arguments, reason = "mirrors vanilla generateDispenserContents")]
-    pub fn dispenser(&self, w: &mut dyn Blocks, clip: &BBox, r: &mut JavaRandom, [x, y, z]: [i32; 3], meta: i32, table: &[loot::Entry], count: i32) -> bool {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors vanilla generateDispenserContents"
+    )]
+    pub fn dispenser(
+        &self,
+        w: &mut dyn Blocks,
+        clip: &BBox,
+        r: &mut JavaRandom,
+        [x, y, z]: [i32; 3],
+        meta: i32,
+        table: &[loot::Entry],
+        count: i32,
+    ) -> bool {
         let p = self.pos(x, y, z);
         if !clip.contains(p) || w.get(p) >> 4 == 23 {
             return false;
@@ -621,3 +683,21 @@ fn chest_facing(w: &dyn Blocks, [x, y, z]: [i32; 3]) -> u16 {
     }
     f.index() as u16
 }
+
+/// `meta` through `table` (starting at meta `base`); metas outside it stay.
+fn remap(meta: i32, base: i32, table: &[i32]) -> i32 {
+    usize::try_from(meta - base)
+        .ok()
+        .and_then(|i| table.get(i))
+        .copied()
+        .unwrap_or(meta)
+}
+
+/// `getMetadataWithOffset` turn tables, rows South, West, East (see `Base::meta`).
+const STAIRS: [[i32; 4]; 3] = [[0, 1, 3, 2], [2, 3, 0, 1], [2, 3, 1, 0]];
+/// Direction indexes 2 N, 3 S, 4 W, 5 E.
+const INDEX: [[i32; 4]; 3] = [[3, 2, 4, 5], [4, 5, 2, 3], [5, 4, 2, 3]];
+/// Lever metas 1..=4.
+const LEVER: [[i32; 4]; 3] = [[1, 2, 4, 3], [4, 3, 1, 2], [4, 3, 2, 1]];
+/// By horizontal index (S, W, N, E); -1 keeps the whole `meta`.
+const DIRECTIONAL: [[i32; 4]; 3] = [[2, -1, 0, -1], [3, 2, 1, 0], [1, 2, 3, 0]];

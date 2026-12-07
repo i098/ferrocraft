@@ -55,14 +55,21 @@ impl Ctx {
 
     /// The 1:1 biome id at block (`x`, `z`): `WorldChunkManager.getBiomeGenerator`.
     pub fn biome_at(&self, x: i32, z: i32) -> u8 {
-        layer::biomes_for_chunk(self.seed, self.world_type, x >> 4, z >> 4)[((z & 15) << 4 | (x & 15)) as usize]
+        layer::biomes_for_chunk(self.seed, self.world_type, x >> 4, z >> 4)
+            [((z & 15) << 4 | (x & 15)) as usize]
     }
 
     /// The 1:4 biome ids of the cells `x0..=x1`, `z0..=z1` of block area (`x` ± `r`, `z` ± `r`).
     fn cells(&self, x: i32, z: i32, r: i32) -> (i32, i32, i32, i32, Vec<u8>) {
         let (x0, z0) = ((x - r) >> 2, (z - r) >> 2);
         let (w, h) = (((x + r) >> 2) - x0 + 1, ((z + r) >> 2) - z0 + 1);
-        (x0, z0, w, h, layer::biomes_for_area(self.seed, self.world_type, x0, z0, w, h))
+        (
+            x0,
+            z0,
+            w,
+            h,
+            layer::biomes_for_area(self.seed, self.world_type, x0, z0, w, h),
+        )
     }
 
     /// `WorldChunkManager.areBiomesViable`.
@@ -72,7 +79,14 @@ impl Ctx {
 
     /// `WorldChunkManager.findBiomePosition`: a random cell of an `allowed` biome, as a block
     /// position.
-    pub fn find_biome(&self, x: i32, z: i32, r: i32, allowed: &[u8], rand: &mut JavaRandom) -> Option<[i32; 2]> {
+    pub fn find_biome(
+        &self,
+        x: i32,
+        z: i32,
+        r: i32,
+        allowed: &[u8],
+        rand: &mut JavaRandom,
+    ) -> Option<[i32; 2]> {
         let (x0, z0, w, _, ids) = self.cells(x, z, r);
         let mut found = None;
         let mut n = 0;
@@ -97,7 +111,13 @@ trait Start {
     /// `generateStructure` for chunk (`cx`, `cz`) whose populate area is `clip`; pieces that
     /// report failure are dropped. False when the start skips the chunk (a monument does each
     /// chunk once).
-    fn generate(&mut self, w: &mut dyn Blocks, r: &mut JavaRandom, clip: &BBox, chunk: (i32, i32)) -> bool;
+    fn generate(
+        &mut self,
+        w: &mut dyn Blocks,
+        r: &mut JavaRandom,
+        clip: &BBox,
+        chunk: (i32, i32),
+    ) -> bool;
 }
 
 /// The structure kinds in vanilla's populate order.
@@ -133,17 +153,32 @@ impl Structures {
     /// `generateStructure` in vanilla order, with the populate `rand` (vanilla seeds it before
     /// this, and lakes use it after). Returns whether a village was generated: vanilla then
     /// skips lakes.
-    pub(in crate::server) fn populate(&mut self, w: &mut dyn Blocks, rand: &mut JavaRandom, cx: i32, cz: i32) -> bool {
+    pub(in crate::server) fn populate(
+        &mut self,
+        w: &mut dyn Blocks,
+        rand: &mut JavaRandom,
+        cx: i32,
+        cz: i32,
+    ) -> bool {
         let (x, z) = (cx * 16 + 8, cz * 16 + 8);
         let clip = BBox::xz(x, z, x + 15, z + 15);
         let mut village = false;
-        for kind in [Kind::Mineshaft, Kind::Village, Kind::Stronghold, Kind::Temple, Kind::Monument] {
+        for kind in [
+            Kind::Mineshaft,
+            Kind::Village,
+            Kind::Stronghold,
+            Kind::Temple,
+            Kind::Monument,
+        ] {
             self.find_starts(kind, cx, cz);
             let mut all = self.starts.borrow_mut();
             let starts = all.entry(kind).or_default();
             let mut keys: Vec<(i32, i32)> = starts
                 .iter()
-                .filter(|(_, s)| s.as_ref().is_some_and(|s| s.valid() && s.bb().intersects_xz(x, z, x + 15, z + 15)))
+                .filter(|(_, s)| {
+                    s.as_ref()
+                        .is_some_and(|s| s.valid() && s.bb().intersects_xz(x, z, x + 15, z + 15))
+                })
                 .map(|(&k, _)| k)
                 .collect();
             // shortcut: vanilla walks its `HashMap<Long, StructureStart>` in bucket order, which
@@ -189,15 +224,19 @@ impl Structures {
     fn start_at(&self, kind: Kind, r: &mut JavaRandom, x: i32, z: i32) -> Option<Box<dyn Start>> {
         let ctx = &self.ctx;
         match kind {
-            Kind::Mineshaft => mineshaft::can_spawn(r, x, z).then(|| Box::new(mineshaft::Start::new(r, x, z)) as Box<dyn Start>),
-            Kind::Village => village::can_spawn(ctx, x, z).then(|| Box::new(village::Start::new(ctx, r, x, z)) as Box<dyn Start>),
+            Kind::Mineshaft => mineshaft::can_spawn(r, x, z)
+                .then(|| Box::new(mineshaft::Start::new(r, x, z)) as Box<dyn Start>),
+            Kind::Village => village::can_spawn(ctx, x, z)
+                .then(|| Box::new(village::Start::new(ctx, r, x, z)) as Box<dyn Start>),
             Kind::Stronghold => self
                 .strongholds
                 .as_ref()
                 .is_some_and(|s| s.contains(&(x, z)))
                 .then(|| Box::new(stronghold::Start::new(r, x, z)) as Box<dyn Start>),
-            Kind::Temple => temple::can_spawn(ctx, x, z).then(|| Box::new(temple::Start::new(ctx, r, x, z)) as Box<dyn Start>),
-            Kind::Monument => monument::can_spawn(ctx, x, z).then(|| Box::new(monument::Start::new(ctx, x, z)) as Box<dyn Start>),
+            Kind::Temple => temple::can_spawn(ctx, x, z)
+                .then(|| Box::new(temple::Start::new(ctx, r, x, z)) as Box<dyn Start>),
+            Kind::Monument => monument::can_spawn(ctx, x, z)
+                .then(|| Box::new(monument::Start::new(ctx, x, z)) as Box<dyn Start>),
         }
     }
 }
@@ -224,7 +263,13 @@ fn generate_pieces<P>(
 
 /// `MapGenStructure.func_175790_a` (`markAvailableHeight`): moves `bb` and `pieces` down below
 /// sea level minus `offset`.
-fn below_sea<P>(bb: &mut BBox, pieces: &mut [P], r: &mut JavaRandom, offset: i32, shift: impl Fn(&mut P, i32)) {
+fn below_sea<P>(
+    bb: &mut BBox,
+    pieces: &mut [P],
+    r: &mut JavaRandom,
+    offset: i32,
+    shift: impl Fn(&mut P, i32),
+) {
     let max = 63 - offset;
     let mut top = bb.len_y() + 1;
     if top < max {

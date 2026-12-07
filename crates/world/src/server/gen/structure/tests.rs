@@ -41,7 +41,10 @@ impl Blocks for FakeWorld {
         if !(0..256).contains(&p[1]) {
             return 0;
         }
-        self.set.get(&p).copied().unwrap_or_else(|| terrain(p[0], p[1], p[2]))
+        self.set
+            .get(&p)
+            .copied()
+            .unwrap_or_else(|| terrain(p[0], p[1], p[2]))
     }
 
     fn set(&mut self, p: [i32; 3], state: u16) {
@@ -93,19 +96,32 @@ impl FakeWorld {
         for (p, t) in sorted {
             s += &format!("{},{},{}:", p[0], p[1], p[2]);
             if let Some(Tag::List(items)) = get(t, "Items") {
-                let mut items: Vec<&Compound> = items.iter().filter_map(|i| match i {
-                    Tag::Compound(c) => Some(c),
-                    _ => None,
-                }).collect();
+                let mut items: Vec<&Compound> = items
+                    .iter()
+                    .filter_map(|i| match i {
+                        Tag::Compound(c) => Some(c),
+                        _ => None,
+                    })
+                    .collect();
                 items.sort_by_key(|c| int(get(c, "Slot")));
                 for c in items {
-                    s += &format!(" {}={}:{}*{}", int(get(c, "Slot")), int(get(c, "id")), int(get(c, "Damage")), int(get(c, "Count")));
+                    s += &format!(
+                        " {}={}:{}*{}",
+                        int(get(c, "Slot")),
+                        int(get(c, "id")),
+                        int(get(c, "Damage")),
+                        int(get(c, "Count"))
+                    );
                     if let Some(Tag::Compound(tag)) = get(c, "tag") {
                         for k in ["ench", "StoredEnchantments"] {
                             if let Some(Tag::List(l)) = get(tag, k) {
                                 for e in l {
                                     if let Tag::Compound(e) = e {
-                                        s += &format!("[{}:{}]", int(get(e, "id")), int(get(e, "lvl")));
+                                        s += &format!(
+                                            "[{}:{}]",
+                                            int(get(e, "id")),
+                                            int(get(e, "lvl"))
+                                        );
                                     }
                                 }
                             }

@@ -309,6 +309,16 @@ fn load(area: &mut Area, gen: &Gen, x: i32, z: i32) {
     }
 }
 
+/// `MinecraftServer.initialWorldChunkLoad`: the chunks every 16 blocks to 192 around the spawn,
+/// x then z, before any player loads a chunk.
+fn spawn_area(area: &mut Area, gen: &Gen, [sx, sz]: [i32; 2]) {
+    for i in (-192..=192).step_by(16) {
+        for j in (-192..=192).step_by(16) {
+            load(area, gen, (sx + i) >> 4, (sz + j) >> 4);
+        }
+    }
+}
+
 /// The finished chunk `x`, `z`: its 3x3 chunks load in vanilla's `PlayerManager` order (x, then
 /// z), which runs the four populations that write into it, then the chunk is lit.
 fn finish(raw: &mut HashMap<(i32, i32), Raw>, gen: &Gen, x: i32, z: i32) -> Column {
@@ -400,15 +410,59 @@ impl World {
         if matches!(self.info.get("generatorName"), Some(Tag::String(s)) if s == "flat") {
             return Ok(Some(f(&Column::flat())));
         }
-        let g = &self.generated;
-        let Some(gen) = g.generator.get_or_init(|| self.info.generator()) else {
+        let Some(gen) = self.gen() else {
             return Ok(None);
         };
+        let g = &self.generated;
         let mut chunks = g.chunks.borrow_mut();
         let column = chunks
             .entry((x, z))
             .or_insert_with(|| finish(&mut g.raw.borrow_mut(), gen, x, z));
         Ok(Some(f(column)))
+    }
+
+    /// The generator, made on first use; the spawn area loads then, as in vanilla.
+    fn gen(&self) -> Option<&Gen> {
+        let g = &self.generated;
+        g.generator
+            .get_or_init(|| {
+                let gen = self.info.generator()?;
+                let mut area = Area {
+                    chunks: &mut g.raw.borrow_mut(),
+                    generator: &gen.0,
+                    temperature: &gen.2,
+                };
+                let spawn = [self.info.int("SpawnX"), self.info.int("SpawnZ")];
+                spawn_area(&mut area, &gen, spawn);
+                Some(gen)
+            })
+            .as_ref()
+    }
+
+    /// `PlayerManager.addPlayer` and `updateMountedMovingPlayer`: each new chunk of a player's
+    /// view loads at once, in the given order (x, then z), before chunks are sent. The load
+    /// order decides how features of neighbour chunks meet.
+    pub(super) fn load_chunks(&self, chunks: &[(i32, i32)]) {
+        let Some(gen) = self.gen() else {
+            return;
+        };
+        let mut raw = self.generated.raw.borrow_mut();
+        let mut area = Area {
+            chunks: &mut raw,
+            generator: &gen.0,
+            temperature: &gen.2,
+        };
+        for &(x, z) in chunks {
+            let stored = self.region(x, z).is_some_and(|r| {
+                self.regions[r]
+                    .1
+                    .chunk((x & 31) as usize, (z & 31) as usize)
+                    .is_some()
+            });
+            if !stored {
+                load(&mut area, gen, x, z);
+            }
+        }
     }
 
     /// The block state (`id << 4 | meta`) at `p`; 0 in a chunk that is not stored.
@@ -741,11 +795,7 @@ mod oracle {
         };
         let (sx, sz) = (int("SpawnX"), int("SpawnZ"));
         assert_eq!(spawn(&mut area, gen, world_type), (sx, sz), "spawn search");
-        for i in (-192..=192).step_by(16) {
-            for j in (-192..=192).step_by(16) {
-                load(&mut area, gen, (sx + i) >> 4, (sz + j) >> 4);
-            }
-        }
+        spawn_area(&mut area, gen, [sx, sz]);
         for e in std::fs::read_dir(format!("{dir}/playerdata"))
             .into_iter()
             .flatten()

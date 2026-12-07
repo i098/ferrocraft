@@ -401,9 +401,9 @@ impl Mesher<'_> {
                 } else {
                     variants::Orient::default()
                 };
-                let smooth_slab = self.smooth && !self.flat && matches!(state >> 4, 44 | 126 | 182);
+                let light = self.box_light(state);
                 for b in &list {
-                    self.boxed(at, b, Self::pass_of(state), orient, smooth_slab);
+                    self.boxed(at, b, Self::pass_of(state), orient, light);
                 }
                 if state >> 4 == 117 {
                     self.brewing_spokes(at, state & 7);
@@ -918,7 +918,7 @@ impl Mesher<'_> {
         b: &Bx,
         pass: Pass,
         orient: variants::Orient,
-        smooth_slab: bool,
+        light: BoxLight,
     ) {
         let l = Look {
             kind: Kind::Shape,
@@ -935,12 +935,7 @@ impl Mesher<'_> {
             if b.cull && on_border && self.opaque(self.st(at, DIRS[f])) {
                 continue;
             }
-            let lighting = if smooth_slab && f >= NORTH {
-                self.slab_side_lighting(at, f, b)
-            } else {
-                let light = self.flat_light(at, if on_border { DIRS[f] } else { [0; 3] });
-                [(light, 1.0); 4]
-            };
+            let lighting = self.box_face_lighting(at, b, f, light);
             let mut verts = [Vertex::zeroed(); 4];
             for (i, c) in CORNERS[f].iter().enumerate() {
                 let p = [0, 1, 2].map(|a| if c[a] > 0.5 { b.max[a] } else { b.min[a] });
@@ -965,6 +960,45 @@ impl Mesher<'_> {
         }
     }
 
+    /// How a fallback box is lit: slab sides and fences (no model here, but vanilla's `fence_*.json`
+    /// boxes take smooth lighting) follow smooth lighting; the rest take one flat light per face.
+    fn box_light(&self, state: u16) -> BoxLight {
+        if !self.smooth || self.flat {
+            return BoxLight::Flat;
+        }
+        match state >> 4 {
+            44 | 126 | 182 => BoxLight::Slab,
+            85 | 113 | 188..=192 => BoxLight::Smooth,
+            _ => BoxLight::Flat,
+        }
+    }
+
+    fn box_face_lighting(
+        &self,
+        at: [i32; 3],
+        b: &Bx,
+        f: usize,
+        light: BoxLight,
+    ) -> [([f32; 2], f32); 4] {
+        let on_border = box_on_border(b, f);
+        match light {
+            BoxLight::Slab if f >= NORTH => self.slab_side_lighting(at, f, b),
+            BoxLight::Smooth => {
+                let axis = DIRS[f].iter().position(|d| *d != 0).unwrap_or(1);
+                CORNERS[f].map(|c| {
+                    let p = [0, 1, 2].map(|a| if c[a] > 0.5 { b.max[a] } else { b.min[a] });
+                    self.model_corner(at, f, axis, p, !on_border)
+                })
+            }
+            _ => {
+                [(
+                    self.flat_light(at, if on_border { DIRS[f] } else { [0; 3] }),
+                    1.0,
+                ); 4]
+            }
+        }
+    }
+
     /// `slime.json` second element: a 3..13 px cube inside the shell, drawn on all six faces.
     fn slime_core(&mut self, at: [i32; 3], l: &Look) {
         let core = Bx {
@@ -976,8 +1010,21 @@ impl Mesher<'_> {
             rot: 0,
             cull: false,
         };
-        self.boxed(at, &core, Pass::Blend, variants::Orient::default(), false);
+        self.boxed(
+            at,
+            &core,
+            Pass::Blend,
+            variants::Orient::default(),
+            BoxLight::Flat,
+        );
     }
+}
+
+#[derive(Clone, Copy)]
+enum BoxLight {
+    Flat,
+    Slab,
+    Smooth,
 }
 
 fn liquid_uv(f: usize, p: [f32; 3]) -> [f32; 2] {
@@ -1334,6 +1381,30 @@ mod tests {
         let m = mesh(&c, [None; 8]);
         assert!(m.opaque.vertices.iter().all(|v| v.pos[1] <= 70.5));
         assert!(m.opaque.vertices.iter().any(|v| v.pos[1] == 70.5));
+    }
+
+    #[test]
+    fn fence_post_side_darkens_toward_the_floor() {
+        let c = flat(|x, y, z| match (x, y, z) {
+            (_, 69, _) => 1 << 4,
+            (4, 70, 4) => 85 << 4,
+            _ => 0,
+        });
+        for (smooth, bottom) in [(true, 0.6), (false, 1.0)] {
+            let mesh = mesh_smooth(&c, [None; 8], smooth);
+            let west = mesh
+                .opaque
+                .vertices
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .find(|q| q.iter().all(|v| v.pos[0] == 4.0 + 6.0 / 16.0))
+                .expect("post west side");
+            for v in west {
+                let want = 0.6 * SHADE[WEST] * if v.pos[1] == 70.0 { bottom } else { 1.0 };
+                assert!((v.color[0] - want).abs() < 1e-6, "{v:?}");
+            }
+        }
     }
 
     #[test]

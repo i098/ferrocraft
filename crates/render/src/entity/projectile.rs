@@ -198,36 +198,61 @@ pub(super) fn arrow_model(
         let p = rot_z(p, pitch.to_radians());
         at(rot_y(p, (yaw - 90.0).to_radians()))
     };
+    // `RenderArrow` calls `glNormal3f` with length 0.05625 after its `scale(0.05625)` under `GL_RESCALE_NORMAL`:
+    // the normal keeps that length, so the two diffuse lights add almost nothing to the ambient 0.4.
+    let lit = |mut quad: [Vertex; 4], n: V3, spin: f32| {
+        if !super::UNSHADED.get() {
+            let (a, b) = (place([0.0; 3], spin), place(n, spin));
+            let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let g = 0.4 + (super::mooshroom::gl_light_raw(d) - 0.4) * 0.056_25;
+            for v in &mut quad {
+                v.color = [g, g, g, 1.0];
+            }
+        }
+        quad
+    };
     let spin = 45.0_f32.to_radians();
     let (u0, u1, v0, v1) = (0.0, 0.156_25, 5.0 / 32.0, 10.0 / 32.0);
     push_quad(
         out,
-        [
-            vertex(place([-7.0, -2.0, -2.0], spin), uv(u0, v0)),
-            vertex(place([-7.0, -2.0, 2.0], spin), uv(u1, v0)),
-            vertex(place([-7.0, 2.0, 2.0], spin), uv(u1, v1)),
-            vertex(place([-7.0, 2.0, -2.0], spin), uv(u0, v1)),
-        ],
+        lit(
+            [
+                vertex(place([-7.0, -2.0, -2.0], spin), uv(u0, v0)),
+                vertex(place([-7.0, -2.0, 2.0], spin), uv(u1, v0)),
+                vertex(place([-7.0, 2.0, 2.0], spin), uv(u1, v1)),
+                vertex(place([-7.0, 2.0, -2.0], spin), uv(u0, v1)),
+            ],
+            [1.0, 0.0, 0.0],
+            spin,
+        ),
     );
     push_quad(
         out,
-        [
-            vertex(place([-7.0, 2.0, -2.0], spin), uv(u0, v0)),
-            vertex(place([-7.0, 2.0, 2.0], spin), uv(u1, v0)),
-            vertex(place([-7.0, -2.0, 2.0], spin), uv(u1, v1)),
-            vertex(place([-7.0, -2.0, -2.0], spin), uv(u0, v1)),
-        ],
+        lit(
+            [
+                vertex(place([-7.0, 2.0, -2.0], spin), uv(u0, v0)),
+                vertex(place([-7.0, 2.0, 2.0], spin), uv(u1, v0)),
+                vertex(place([-7.0, -2.0, 2.0], spin), uv(u1, v1)),
+                vertex(place([-7.0, -2.0, -2.0], spin), uv(u0, v1)),
+            ],
+            [-1.0, 0.0, 0.0],
+            spin,
+        ),
     );
     for i in 1..=4 {
         let spin = spin + i as f32 * PI / 2.0;
         push_quad(
             out,
-            [
-                vertex(place([-8.0, -2.0, 0.0], spin), uv(0.0, 0.0)),
-                vertex(place([8.0, -2.0, 0.0], spin), uv(0.5, 0.0)),
-                vertex(place([8.0, 2.0, 0.0], spin), uv(0.5, 5.0 / 32.0)),
-                vertex(place([-8.0, 2.0, 0.0], spin), uv(0.0, 5.0 / 32.0)),
-            ],
+            lit(
+                [
+                    vertex(place([-8.0, -2.0, 0.0], spin), uv(0.0, 0.0)),
+                    vertex(place([8.0, -2.0, 0.0], spin), uv(0.5, 0.0)),
+                    vertex(place([8.0, 2.0, 0.0], spin), uv(0.5, 5.0 / 32.0)),
+                    vertex(place([-8.0, 2.0, 0.0], spin), uv(0.0, 5.0 / 32.0)),
+                ],
+                [0.0, 0.0, 1.0],
+                spin,
+            ),
         );
     }
 }

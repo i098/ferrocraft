@@ -186,6 +186,8 @@ struct World {
     broken: Vec<[i32; 3]>,
     /// The mobs of the stored chunks and the dropped items.
     entities: Vec<entities::Entity>,
+    /// `(item, collector)` for each item that a player took in the last tick, for `S0D`.
+    collected: Vec<(i32, i32)>,
     /// The next free entity id, for entities and players alike.
     next_id: i32,
 }
@@ -234,6 +236,7 @@ impl World {
             rand: JavaRandom::new(seed),
             broken: Vec::new(),
             entities,
+            collected: Vec::new(),
             next_id,
         })
     }
@@ -532,13 +535,16 @@ fn network_tick(world: &mut World, players: &mut Vec<Player>) {
     let seen: Vec<Seen> = players.iter().filter_map(Player::seen).collect();
     // The blocks broken in the last tick, so every client gets the breaks of all players.
     let broken = std::mem::take(&mut world.broken);
+    let collected = std::mem::take(&mut world.collected);
     let moves = world.tick_entities();
     players.retain_mut(|p| {
         match p
             .send_broken(&broken)
             .and_then(|()| p.tick(world, seen.len()))
+            .and_then(|()| p.send_collected(&collected))
             .and_then(|()| p.track(world, &moves))
             .and_then(|()| p.sync_others(&seen))
+            .and_then(|()| p.pick_up(world))
         {
             Ok(()) => true,
             Err(e) => {
@@ -607,6 +613,7 @@ mod tests {
             thundering: false,
             broken: Vec::new(),
             entities: Vec::new(),
+            collected: Vec::new(),
             next_id: 1,
         }
     }
@@ -694,6 +701,11 @@ mod tests {
         );
         assert_eq!(w.block_state([40, 0, -40]).unwrap() >> 4, 7);
         w.drop_block(2 << 4, [40, 3, -40]);
+        let near = w.entities[0].pos;
+        assert!(
+            !w.entities[0].ready_near(near),
+            "the pickup delay holds a new drop"
+        );
         for _ in 0..40 {
             w.tick_entities();
         }
@@ -703,6 +715,22 @@ mod tests {
             "the dirt item lands on the dirt below the hole"
         );
         assert!(w.tick_entities().is_empty(), "a resting item sends no move");
+        let item = &mut w.entities[0];
+        let [x, y, z] = item.pos;
+        assert!(item.ready_near([x + 1.4, y - 2.0, z]));
+        assert!(!item.ready_near([x + 1.5, y, z]), "out of reach on x");
+        let mut inv = crate::inventory::Inventory::default();
+        assert!(item.give(&mut inv));
+        assert_eq!(
+            inv.player[36].as_ref().map(|s| (s.id, s.count)),
+            Some((3, 1))
+        );
+        assert!(!item.ready_near([x, y, z]), "an emptied item is gone");
+        w.tick_entities();
+        assert!(
+            w.entities.is_empty(),
+            "the next tick removes the taken item"
+        );
     }
 
     #[test]

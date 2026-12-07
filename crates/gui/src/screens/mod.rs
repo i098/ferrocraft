@@ -6,8 +6,10 @@
 
 mod achievements;
 mod book;
+mod chunk_settings;
 mod connecting;
 mod create_world;
+mod customize_world;
 mod death;
 mod disconnect;
 mod flat_info;
@@ -542,6 +544,16 @@ pub fn blit256(c: &mut dyn Canvas, tex: &str, x: i32, y: i32, u: i32, v: i32, w:
         (v + h) as f32 * s,
     ];
     c.blit(tex, x as f32, y as f32, w as f32, h as f32, uv, 0xffffffff);
+}
+
+/// `Gui.drawHorizontalLine`.
+pub fn hline(c: &mut dyn Canvas, x0: i32, x1: i32, y: i32, argb: u32) {
+    c.fill(x0.min(x1), y, x0.max(x1) + 1, y + 1, argb);
+}
+
+/// `Gui.drawVerticalLine`.
+pub fn vline(c: &mut dyn Canvas, x: i32, y0: i32, y1: i32, argb: u32) {
+    c.fill(x, y0.min(y1) + 1, x + 1, y0.max(y1), argb);
 }
 
 /// `drawString` with shadow.

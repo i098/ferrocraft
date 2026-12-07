@@ -11,6 +11,10 @@ use std::path::{Path, PathBuf};
 
 const TILE: usize = 16;
 const COLUMNS: usize = 16;
+/// Gutter on each side of every atlas sprite: `1 << 4` px (the most mip levels), so every level keeps at least 1 px.
+/// It repeats the sprite's edge texels: llvmpipe can sample a little past a sprite edge on faces at a grazing angle,
+/// and a transparent neighbour sprite there fails the alpha test and lets the sky show through (#1039).
+pub(crate) const PAD: usize = 16;
 /// The wgpu default `max_texture_dimension_2d`, which every adapter offers; the block atlas and the entity skin atlas stay within it.
 const MAX_ATLAS_SIDE: usize = 8192;
 
@@ -119,7 +123,7 @@ pub fn encode_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> std::io:
     writer.write_image_data(rgba).map_err(std::io::Error::other)
 }
 
-/// Block texture atlas: square tiles in a grid, `tile` px wide (the largest block texture, rounded up to a power of two, at least 16); tile 0 is solid white (flat colors use it).
+/// Block texture atlas: square tiles in a grid, `tile` px wide (the largest block texture, rounded up to a power of two, at least 16), each inside a [`PAD`] px gutter; tile 0 is solid white (flat colors use it).
 pub struct Atlas {
     pub textured: bool,
     pub width: u32,
@@ -170,7 +174,8 @@ impl Atlas {
         let loaded = images.iter().filter(|i| i.width > 0).count();
         let rows = (names.len() + 1).div_ceil(COLUMNS);
         let tile = atlas_tile(images.iter().map(|i| i.width.min(i.height)), rows);
-        let (w, h) = (COLUMNS * tile, rows * tile);
+        let pitch = tile + 2 * PAD;
+        let (w, h) = (COLUMNS * pitch, rows * pitch);
         let mut rgba = vec![0u8; w * h * 4];
         let mut cells = HashMap::new();
         let mut animations = Vec::new();
@@ -218,23 +223,32 @@ impl Atlas {
         }
     }
 
-    /// Levels 1..=`levels` of the atlas: every sprite tile gets its own [`mip::chain`] and the levels are stitched
-    /// side by side like level 0.
+    /// Side of one grid cell: the tile plus its gutter on both sides.
+    pub(crate) fn pitch(&self) -> u32 {
+        self.tile + 2 * PAD as u32
+    }
+
+    /// Levels 1..=`levels` of the atlas: every sprite tile gets its own [`mip::chain`] and gutter, and the levels are
+    /// stitched side by side like level 0.
     pub(crate) fn mips(&self, levels: u32) -> Vec<Vec<u8>> {
-        let (width, tile) = (self.width as usize, self.tile as usize);
-        let rows = self.height as usize / tile;
+        let (width, height) = (self.width as usize, self.height as usize);
+        let (tile, pitch) = (self.tile as usize, self.pitch() as usize);
         let mut out: Vec<Vec<u8>> = (1..=levels)
-            .map(|l| vec![0; (width >> l) * ((rows * tile) >> l) * 4])
+            .map(|l| vec![0; (width >> l) * (height >> l) * 4])
             .collect();
+        if levels == 0 {
+            // Nothing to build; a flat atlas also has no gutters to read sprites from.
+            return out;
+        }
         let last = self.cells.values().copied().max().unwrap_or(0) as usize;
         for cell in 0..=last {
-            let (ox, oy) = ((cell % COLUMNS) * tile, (cell / COLUMNS) * tile);
-            let sprite = self.tile_at(ox, oy);
+            let (ox, oy) = origin(cell, pitch);
+            let sprite = self.tile_at(ox + PAD, oy + PAD);
             for (l, level) in mip::chain(&sprite, tile, levels).iter().enumerate() {
                 let shift = l + 1;
                 blit_level(
                     &mut out[l],
-                    level,
+                    &padded(level, tile >> shift, PAD >> shift),
                     width >> shift,
                     (ox >> shift, oy >> shift),
                 );
@@ -260,20 +274,18 @@ impl Atlas {
         if !self.textured || cell == 0 {
             return [0.5 / self.width as f32, 0.5 / self.height as f32];
         }
-        let (tile, cx, cy) = (
-            self.tile as f32,
-            (cell % COLUMNS) as f32,
-            (cell / COLUMNS) as f32,
-        );
+        let (tile, pitch) = (self.tile as usize, self.pitch() as usize);
+        let (cx, cy) = origin(cell, pitch);
+        let (sx, sy) = ((cx + PAD) as f64, (cy + PAD) as f64);
         // `TextureAtlasSprite.initSprite`: each sprite's bounds shrink by 0.01 atlas px, so a sample on a quad edge
         // never reads the neighbouring sprite.
         let (inset_u, inset_v) = (0.01 / f64::from(self.width), 0.01 / f64::from(self.height));
+        let tile = tile as f64;
         [
-            ((f64::from(cx * tile) / f64::from(self.width) + inset_u)
-                + f64::from(u) * (f64::from(tile) / f64::from(self.width) - 2.0 * inset_u))
-                as f32,
-            ((f64::from(cy * tile) / f64::from(self.height) + inset_v)
-                + f64::from(v) * (f64::from(tile) / f64::from(self.height) - 2.0 * inset_v))
+            ((sx / f64::from(self.width) + inset_u)
+                + f64::from(u) * (tile / f64::from(self.width) - 2.0 * inset_u)) as f32,
+            ((sy / f64::from(self.height) + inset_v)
+                + f64::from(v) * (tile / f64::from(self.height) - 2.0 * inset_v))
                 as f32,
         ]
     }
@@ -307,11 +319,32 @@ pub(crate) fn missing_tile() -> Image {
 }
 
 /// Tile edge for the block atlas: the largest sprite side, rounded up to a power of two, at least 16,
-/// and small enough that the `COLUMNS` x `rows` grid fits the device texture limit (larger packs downsample).
+/// and small enough that the `COLUMNS` x `rows` grid of guttered cells fits the device texture limit (larger packs
+/// downsample).
 fn atlas_tile(sides: impl Iterator<Item = usize>, rows: usize) -> usize {
-    let fit = (MAX_ATLAS_SIDE / rows.max(COLUMNS)).max(TILE);
+    let fit = (MAX_ATLAS_SIDE / rows.max(COLUMNS))
+        .saturating_sub(2 * PAD)
+        .max(TILE);
     let tile = sides.max().unwrap_or(0).max(TILE).next_power_of_two();
     tile.min(1 << fit.ilog2())
+}
+
+/// Top-left corner of grid `cell` (gutter included) in a level whose cells are `pitch` px.
+fn origin(cell: usize, pitch: usize) -> (usize, usize) {
+    ((cell % COLUMNS) * pitch, (cell / COLUMNS) * pitch)
+}
+
+/// The `side` px square `sprite` with a `pad` px border that repeats its edge texels.
+pub(crate) fn padded(sprite: &[u8], side: usize, pad: usize) -> Vec<u8> {
+    let full = side + 2 * pad;
+    let mut out = Vec::with_capacity(full * full * 4);
+    for y in 0..full {
+        let row = &sprite[y.saturating_sub(pad).min(side - 1) * side * 4..][..side * 4];
+        out.extend(row[..4].repeat(pad));
+        out.extend_from_slice(row);
+        out.extend(row[(side - 1) * 4..].repeat(pad));
+    }
+    out
 }
 
 /// Nearest-sample the top-left square of `image` to `tile` px (animated strips keep frame 0).
@@ -327,13 +360,10 @@ pub(crate) fn resample(image: &Image, tile: usize) -> Vec<u8> {
     out
 }
 
-/// Copy the resampled `image` into grid `cell`.
+/// Copy the resampled `image` into grid `cell`, with its gutter.
 fn blit(atlas: &mut [u8], atlas_width: usize, tile: usize, cell: usize, image: &Image) {
-    let (ox, oy) = ((cell % COLUMNS) * tile, (cell / COLUMNS) * tile);
-    for (y, row) in resample(image, tile).chunks_exact(tile * 4).enumerate() {
-        let dst = ((oy + y) * atlas_width + ox) * 4;
-        atlas[dst..dst + tile * 4].copy_from_slice(row);
-    }
+    let sprite = padded(&resample(image, tile), tile, PAD);
+    blit_level(atlas, &sprite, atlas_width, origin(cell, tile + 2 * PAD));
 }
 
 /// Vanilla `FontRenderer` metrics: `charWidth` of the 256 `ascii.png` glyphs and the
@@ -398,20 +428,26 @@ mod tests {
         assert_eq!(atlas_tile([256].into_iter(), 20), 256);
         assert_eq!(atlas_tile([512, 1024].into_iter(), 20), 256);
         let tile = 32;
-        let mut rgba = vec![0u8; 16 * tile * 2 * tile * 4];
-        blit(&mut rgba, 16 * tile, tile, 1, &solid(16, [1, 2, 3, 255]));
-        blit(&mut rgba, 16 * tile, tile, 2, &solid(32, [9, 9, 9, 255]));
+        let pitch = tile + 2 * PAD;
+        let mut rgba = vec![0u8; 16 * pitch * 2 * pitch * 4];
+        blit(&mut rgba, 16 * pitch, tile, 1, &solid(16, [1, 2, 3, 255]));
+        blit(&mut rgba, 16 * pitch, tile, 2, &solid(32, [9, 9, 9, 255]));
+        // `x`, `y` count from the top-left of the cell's gutter.
         let px = |cell: usize, x: usize, y: usize| {
-            let i = (y * 16 * tile + cell * tile + x) * 4;
+            let i = (y * 16 * pitch + cell * pitch + x) * 4;
             rgba[i]
         };
         // a 16x sprite scales by 2 and fills its whole 32 px cell; a 32x sprite copies 1:1
-        assert_eq!((px(1, 0, 0), px(1, 31, 31)), (1, 1));
-        assert_eq!((px(2, 0, 0), px(2, 31, 31)), (9, 9));
+        let (a, b) = (PAD, PAD + tile - 1);
+        assert_eq!((px(1, a, a), px(1, b, b)), (1, 1));
+        assert_eq!((px(2, a, a), px(2, b, b)), (9, 9));
+        // The gutter repeats the edge texels, so a sample just past the sprite never reads the neighbour.
+        assert_eq!((px(1, 0, 0), px(1, pitch - 1, pitch - 1)), (1, 1));
+        assert_eq!((px(2, 0, pitch - 1), px(2, pitch - 1, 0)), (9, 9));
         let atlas = Atlas {
             textured: true,
-            width: (16 * tile) as u32,
-            height: (2 * tile) as u32,
+            width: (16 * pitch) as u32,
+            height: (2 * pitch) as u32,
             tile: tile as u32,
             rgba: Vec::new(),
             cells: HashMap::from([("a".to_owned(), 17)]),
@@ -420,12 +456,44 @@ mod tests {
             models: Models::default(),
         };
         // The cell's corners sit 0.01 atlas px inside it, as in `TextureAtlasSprite.initSprite`.
-        let (iu, iv) = (0.01 / atlas.width as f32, 0.01 / atlas.height as f32);
+        let (w, h) = (atlas.width as f32, atlas.height as f32);
+        let (iu, iv) = (0.01 / w, 0.01 / h);
         let [u0, v0] = atlas.uv("a", [0.0, 0.0]);
         let [u1, v1] = atlas.uv("a", [1.0, 1.0]);
         let near = |a: f32, b: f32| (a - b).abs() < 1e-6;
-        assert!(near(u0, 1.0 / 16.0 + iu) && near(v0, 0.5 + iv));
-        assert!(near(u1, 2.0 / 16.0 - iu) && near(v1, 1.0 - iv));
+        let (start, end) = ((pitch + PAD) as f32, (pitch + PAD + tile) as f32);
+        assert!(near(u0, start / w + iu) && near(v0, start / h + iv));
+        assert!(near(u1, end / w - iu) && near(v1, end / h - iv));
+    }
+
+    #[test]
+    fn mip_levels_keep_a_gutter_around_each_sprite() {
+        // An opaque sprite next to a transparent cell: every level must keep the opaque border (#1039).
+        let tile = 16;
+        let pitch = tile + 2 * PAD;
+        let (w, h) = (COLUMNS * pitch, pitch);
+        let mut rgba = vec![0u8; w * h * 4];
+        blit(&mut rgba, w, tile, 0, &solid(16, [7, 7, 7, 255]));
+        let atlas = Atlas {
+            textured: true,
+            width: w as u32,
+            height: h as u32,
+            tile: tile as u32,
+            rgba,
+            cells: HashMap::from([("a".to_owned(), 0), ("b".to_owned(), 1)]),
+            animations: Vec::new(),
+            colormaps: Colormaps::plains(),
+            models: Models::default(),
+        };
+        for (l, level) in atlas.mips(4).iter().enumerate() {
+            let shift = l + 1;
+            let (lw, side, pad) = (w >> shift, tile >> shift, PAD >> shift);
+            let alpha = |x: usize, y: usize| level[(y * lw + x) * 4 + 3];
+            assert!(pad >= 1, "level {shift}");
+            // The last gutter texel right of the sprite and the first gutter texel of cell 1.
+            assert_eq!(alpha(pad + side + pad - 1, pad), 255, "level {shift}");
+            assert_eq!(alpha(pitch >> shift, pad), 0, "level {shift}");
+        }
     }
 
     #[test]

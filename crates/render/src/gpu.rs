@@ -1,7 +1,7 @@
 //! wgpu device, pipelines and frame rendering.
 
 use crate::animation::{Animation, Animator};
-use crate::assets::{decode_png, missing_tile, AssetSource, Atlas, Font, Image};
+use crate::assets::{decode_png, missing_tile, padded, AssetSource, Atlas, Font, Image, PAD};
 use crate::biome::{temperature, PLAINS_TEMPERATURE};
 use crate::blockent::{BlockEntities, Tex};
 use crate::crack;
@@ -1500,11 +1500,12 @@ impl Renderer {
 
     /// `TextureMap.updateAnimations`: one client tick; writes only the cells whose frame changed.
     fn animate_atlas(&mut self) {
-        let tile = self.atlas.tile;
+        let (tile, pitch) = (self.atlas.tile, self.atlas.pitch());
         for (cell, rgba) in self.atlas_clock.tick(&self.animations) {
             let (cx, cy) = (cell % 16, cell / 16);
             for (level, rgba) in rgba.iter().take(self.mip_levels as usize + 1).enumerate() {
-                let side = tile >> level;
+                let side = pitch >> level;
+                let cell = padded(rgba, (tile >> level) as usize, PAD >> level);
                 self.queue.write_texture(
                     wgpu::TexelCopyTextureInfo {
                         texture: &self.atlas_tex,
@@ -1516,7 +1517,7 @@ impl Renderer {
                         },
                         aspect: wgpu::TextureAspect::All,
                     },
-                    rgba,
+                    &cell,
                     wgpu::TexelCopyBufferLayout {
                         offset: 0,
                         bytes_per_row: Some(side * 4),

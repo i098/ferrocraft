@@ -2,8 +2,8 @@
 //! `MapGenVillage`, `MapGenStronghold`, `MapGenScatteredFeature` and `StructureOceanMonument`.
 //!
 //! Vanilla finds the structure starts while it provides chunks and places their blocks while
-//! it populates them. The starts depend only on the seed and the biomes, so [`Structures`]
-//! finds them on demand when a chunk is populated.
+//! it populates them. [`Structures::generated`] is the first step; [`Structures::populate`]
+//! runs it for the chunks a populate needs when the caller has not.
 
 mod loot;
 mod mineshaft;
@@ -15,7 +15,7 @@ mod temple;
 mod tests;
 mod village;
 
-use std::{cell::RefCell, collections::HashMap};
+use std::collections::{HashMap, HashSet};
 
 use ferrocraft_protocol::nbt::Compound;
 
@@ -130,14 +130,48 @@ enum Kind {
     Monument,
 }
 
-type StartMap = HashMap<(i32, i32), Option<Box<dyn Start>>>;
+const KINDS: [Kind; 5] = [
+    Kind::Mineshaft,
+    Kind::Village,
+    Kind::Stronghold,
+    Kind::Temple,
+    Kind::Monument,
+];
 
-/// The structure starts of one world, found when a chunk near them is populated.
+/// One kind's `MapGenStructure.structureMap`: the chunks already looked at, and the starts in
+/// the order vanilla put them in the map.
+#[derive(Default)]
+struct StartMap {
+    seen: HashSet<(i32, i32)>,
+    starts: Vec<((i32, i32), Box<dyn Start>)>,
+}
+
+impl StartMap {
+    /// The indices of the starts that pass `keep`, in the iteration order of vanilla's
+    /// `HashMap<Long, StructureStart>`.
+    fn walk(&self, keep: impl Fn(&dyn Start) -> bool) -> Vec<usize> {
+        let mask = hash_map_capacity(self.starts.len()) - 1;
+        let mut hits: Vec<usize> = (0..self.starts.len())
+            .filter(|&i| keep(&*self.starts[i].1))
+            .collect();
+        // shortcut: a bucket of 8 or more keys becomes a tree when the table has 64 or more
+        // buckets, which walks in a different order; add that if dense starts must match.
+        hits.sort_by_key(|&i| {
+            let (x, z) = self.starts[i].0;
+            java_long_hash(x, z) & mask
+        });
+        hits
+    }
+}
+
+/// The structure starts of one world, found when chunks are generated.
 pub struct Structures {
     ctx: Ctx,
     /// `MapGenStronghold.structureCoords`, found on first use.
     strongholds: Option<Vec<(i32, i32)>>,
-    starts: RefCell<HashMap<Kind, StartMap>>,
+    starts: HashMap<Kind, StartMap>,
+    /// The chunks [`Self::generated`] ran for.
+    chunks: HashSet<(i32, i32)>,
 }
 
 impl Structures {
@@ -145,7 +179,19 @@ impl Structures {
         Self {
             ctx: Ctx { seed, world_type },
             strongholds: None,
-            starts: RefCell::default(),
+            starts: HashMap::new(),
+            chunks: HashSet::new(),
+        }
+    }
+
+    /// `ChunkProviderGenerate.provideChunk`'s structure part for chunk (`cx`, `cz`): each kind's
+    /// `MapGenStructure.generate` finds the starts within `RANGE`. Call it in chunk generation
+    /// order: vanilla walks its starts in map order, which depends on the insertion order.
+    pub(in crate::server) fn generated(&mut self, cx: i32, cz: i32) {
+        if self.chunks.insert((cx, cz)) {
+            for kind in KINDS {
+                self.carve(kind, cx, cz);
+            }
         }
     }
 
@@ -160,88 +206,103 @@ impl Structures {
         cx: i32,
         cz: i32,
     ) -> bool {
-        let (x, z) = (cx * 16 + 8, cz * 16 + 8);
-        let clip = BBox::xz(x, z, x + 15, z + 15);
+        // Vanilla populates a chunk once it and its +x, +z and +xz neighbours exist.
+        for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            self.generated(cx + dx, cz + dz);
+        }
         let mut village = false;
-        for kind in [
-            Kind::Mineshaft,
-            Kind::Village,
-            Kind::Stronghold,
-            Kind::Temple,
-            Kind::Monument,
-        ] {
-            self.find_starts(kind, cx, cz);
-            let mut all = self.starts.borrow_mut();
-            let starts = all.entry(kind).or_default();
-            let mut keys: Vec<(i32, i32)> = starts
-                .iter()
-                .filter(|(_, s)| {
-                    s.as_ref()
-                        .is_some_and(|s| s.valid() && s.bb().intersects_xz(x, z, x + 15, z + 15))
-                })
-                .map(|(&k, _)| k)
-                .collect();
-            // shortcut: vanilla walks its `HashMap<Long, StructureStart>` in bucket order, which
-            // depends on every start it has seen; this order is exact when one start reaches the
-            // chunk, the usual case. Upgrade if overlapping starts must match too.
-            keys.sort_by_key(|&(a, b)| java_long_hash(a, b));
-            let mut any = false;
-            for k in keys {
-                if let Some(Some(s)) = starts.get_mut(&k) {
-                    any |= s.generate(w, rand, &clip, (cx, cz));
-                }
-            }
-            village |= kind == Kind::Village && any;
+        for kind in KINDS {
+            village |= self.populate_kind(kind, w, rand, cx, cz) && kind == Kind::Village;
         }
         village
     }
 
-    /// `MapGenStructure.recursiveGenerate` for every chunk within `RANGE` of the populated
-    /// chunks (`cx`..=`cx + 1`, `cz`..=`cz + 1`).
-    fn find_starts(&mut self, kind: Kind, cx: i32, cz: i32) {
+    /// One kind's `MapGenStructure.generateStructure`: every start that reaches the chunk, in
+    /// the iteration order of vanilla's `HashMap<Long, StructureStart>`.
+    fn populate_kind(
+        &mut self,
+        kind: Kind,
+        w: &mut dyn Blocks,
+        rand: &mut JavaRandom,
+        cx: i32,
+        cz: i32,
+    ) -> bool {
+        let (x, z) = (cx * 16 + 8, cz * 16 + 8);
+        let clip = BBox::xz(x, z, x + 15, z + 15);
+        let Some(map) = self.starts.get_mut(&kind) else {
+            return false;
+        };
+        let hits = map.walk(|s| s.valid() && s.bb().intersects_xz(x, z, x + 15, z + 15));
+        let mut any = false;
+        for i in hits {
+            any |= map.starts[i].1.generate(w, rand, &clip, (cx, cz));
+        }
+        any
+    }
+
+    /// One kind's `MapGenStructure.recursiveGenerate` for every chunk within `RANGE` of chunk
+    /// (`cx`, `cz`), in `MapGenBase.generate` order.
+    fn carve(&mut self, kind: Kind, cx: i32, cz: i32) {
         if kind == Kind::Stronghold && self.strongholds.is_none() {
             self.strongholds = Some(stronghold::positions(&self.ctx));
         }
         let mut rng = JavaRandom::new(self.ctx.seed as u64);
         let (a, b) = (rng.next_long(), rng.next_long());
-        let mut all = self.starts.borrow_mut();
-        let starts = all.entry(kind).or_default();
-        for x in cx - RANGE..=cx + 1 + RANGE {
-            for z in cz - RANGE..=cz + 1 + RANGE {
-                if starts.contains_key(&(x, z)) {
+        let map = self.starts.entry(kind).or_default();
+        for x in cx - RANGE..=cx + RANGE {
+            for z in cz - RANGE..=cz + RANGE {
+                if !map.seen.insert((x, z)) {
                     continue;
                 }
                 let s = i64::from(x).wrapping_mul(a) ^ i64::from(z).wrapping_mul(b) ^ self.ctx.seed;
                 let mut r = JavaRandom::new(s as u64);
                 r.next_int_unbounded();
-                let start = self.start_at(kind, &mut r, x, z);
-                starts.insert((x, z), start);
+                if let Some(start) =
+                    start_at(&self.ctx, self.strongholds.as_deref(), kind, &mut r, x, z)
+                {
+                    map.starts.push(((x, z), start));
+                }
             }
-        }
-    }
-
-    /// `canSpawnStructureAtCoords`, then `getStructureStart`, with the `MapGenBase` random.
-    fn start_at(&self, kind: Kind, r: &mut JavaRandom, x: i32, z: i32) -> Option<Box<dyn Start>> {
-        let ctx = &self.ctx;
-        match kind {
-            Kind::Mineshaft => mineshaft::can_spawn(r, x, z)
-                .then(|| Box::new(mineshaft::Start::new(r, x, z)) as Box<dyn Start>),
-            Kind::Village => village::can_spawn(ctx, x, z)
-                .then(|| Box::new(village::Start::new(ctx, r, x, z)) as Box<dyn Start>),
-            Kind::Stronghold => self
-                .strongholds
-                .as_ref()
-                .is_some_and(|s| s.contains(&(x, z)))
-                .then(|| Box::new(stronghold::Start::new(r, x, z)) as Box<dyn Start>),
-            Kind::Temple => temple::can_spawn(ctx, x, z)
-                .then(|| Box::new(temple::Start::new(ctx, r, x, z)) as Box<dyn Start>),
-            Kind::Monument => monument::can_spawn(ctx, x, z)
-                .then(|| Box::new(monument::Start::new(ctx, x, z)) as Box<dyn Start>),
         }
     }
 }
 
-/// `Long.hashCode` of `ChunkCoordIntPair.chunkXZ2Int`, the key order of vanilla's start map.
+/// `canSpawnStructureAtCoords`, then `getStructureStart`, with the `MapGenBase` random.
+fn start_at(
+    ctx: &Ctx,
+    strongholds: Option<&[(i32, i32)]>,
+    kind: Kind,
+    r: &mut JavaRandom,
+    x: i32,
+    z: i32,
+) -> Option<Box<dyn Start>> {
+    match kind {
+        Kind::Mineshaft => mineshaft::can_spawn(r, x, z)
+            .then(|| Box::new(mineshaft::Start::new(r, x, z)) as Box<dyn Start>),
+        Kind::Village => village::can_spawn(ctx, x, z)
+            .then(|| Box::new(village::Start::new(ctx, r, x, z)) as Box<dyn Start>),
+        Kind::Stronghold => strongholds
+            .is_some_and(|s| s.contains(&(x, z)))
+            .then(|| Box::new(stronghold::Start::new(r, x, z)) as Box<dyn Start>),
+        Kind::Temple => temple::can_spawn(ctx, x, z)
+            .then(|| Box::new(temple::Start::new(ctx, r, x, z)) as Box<dyn Start>),
+        Kind::Monument => monument::can_spawn(ctx, x, z)
+            .then(|| Box::new(monument::Start::new(ctx, x, z)) as Box<dyn Start>),
+    }
+}
+
+/// The table size of a `java.util.HashMap` that got `n` keys: 16, doubled each time the size
+/// passes 3/4 of it. A resize keeps the order inside each bucket, so the map walks its keys by
+/// bucket (`hash & (capacity - 1)`), then in insertion order.
+fn hash_map_capacity(n: usize) -> u32 {
+    let mut cap = 16;
+    while n > cap * 3 / 4 {
+        cap *= 2;
+    }
+    cap as u32
+}
+
+/// `HashMap.hash` of `Long.hashCode` of `ChunkCoordIntPair.chunkXZ2Int`.
 fn java_long_hash(x: i32, z: i32) -> u32 {
     let k = (x as u32 as u64) | (z as u32 as u64) << 32;
     let h = (k ^ (k >> 32)) as u32;
@@ -279,5 +340,251 @@ fn below_sea<P>(
     bb.shift(0, dy, 0);
     for p in pieces {
         shift(p, dy);
+    }
+}
+
+#[cfg(test)]
+mod order_tests {
+    use ferrocraft_protocol::nbt::Tag;
+
+    use super::{tests::FakeWorld, *};
+
+    /// A real `MapGenMineshaft` (seed 0) gets `generate` for chunks `generate` (x0, x1, z0, z1;
+    /// x outer), then `populate` for chunks `populate`. Vanilla 1.8.9 values printed by
+    /// `/tmp/fc-w1081/mineshaft/P.java`.
+    struct Case {
+        generate: (i32, i32, i32, i32),
+        populate: (i32, i32, i32, i32),
+        /// The map's start order.
+        order: &'static [(i32, i32)],
+        longs: &'static [i64],
+        hash: i64,
+        tiles: &'static str,
+        spawned: &'static [&'static str],
+    }
+
+    const CASES: [Case; 2] = [
+        // 60 starts in 128 buckets; (6, 12) and (2, 22) overlap.
+        // 9 starts in 16 buckets; (-154, 0) walks before (-156, -7), which it overlaps,
+        // although its full hash is larger.
+        // `P 0 -70 70 -70 70 2 8 15 18`
+        Case {
+            generate: (-70, 70, -70, 70),
+            populate: (2, 8, 15, 18),
+            order: &[
+                (-19, 18),
+                (52, -53),
+                (61, -62),
+                (39, -39),
+                (-38, 32),
+                (6, 12),
+                (-39, -56),
+                (50, -34),
+                (2, 22),
+                (30, -10),
+                (-56, -48),
+                (43, 50),
+                (-54, 41),
+                (-29, 1),
+                (60, 33),
+                (-64, 31),
+                (-16, -47),
+                (56, 26),
+                (4, -33),
+                (25, -62),
+                (8, -47),
+                (-62, 22),
+                (16, 61),
+                (-25, 54),
+                (38, -24),
+                (40, 26),
+                (-37, 17),
+                (-11, -61),
+                (13, 52),
+                (51, -11),
+                (-38, 24),
+                (-13, -52),
+                (-3, 66),
+                (5, -71),
+                (-8, 66),
+                (-70, 13),
+                (-10, -65),
+                (66, 11),
+                (1, 78),
+                (25, -74),
+                (66, 17),
+                (68, -17),
+                (-73, 31),
+                (74, 16),
+                (-74, 20),
+                (25, 70),
+                (-73, -42),
+                (-66, 37),
+                (-66, 38),
+                (-78, 36),
+                (-45, 69),
+                (65, 40),
+                (-47, 69),
+                (77, 33),
+                (72, 37),
+                (40, 70),
+                (-54, -65),
+                (-75, -55),
+                (65, -62),
+                (-60, -71),
+            ],
+            longs: &[
+                7036534719944039866,
+                -7035903681832309263,
+                6841360732542204366,
+                -6279765786517079535,
+                7764354776858102492,
+                7694817817291928992,
+                -5878412000431480655,
+                -6737133074076827236,
+                -2483740785931412036,
+                -8439495201509837940,
+                -8606230427552028292,
+                -4940558857970782422,
+                -5318512787680492243,
+                5828490591721822550,
+                7459164134380477083,
+                -5453514364513428010,
+                -7915345451562966464,
+                5293170793070169660,
+                2554358975564932895,
+                -4601770975161605966,
+                -373592535728870985,
+                5480142043967107472,
+                -405960939916282586,
+                6549233937718546064,
+                -2211259105162427074,
+                4191448991594359960,
+                -4828042036730959655,
+                -5415566932374495953,
+            ],
+            hash: -4022158426517662083,
+            tiles: "41,18,290:;",
+            spawned: &[],
+        },
+        // `P 0 -164 -146 -14 8 -158 -152 -6 -2`
+        Case {
+            generate: (-164, -146, -14, 8),
+            populate: (-158, -152, -6, -2),
+            order: &[
+                (-156, -12),
+                (-161, 3),
+                (-168, 1),
+                (-169, 16),
+                (-154, 0),
+                (-146, -9),
+                (-139, -20),
+                (-156, -7),
+                (-157, -2),
+            ],
+            longs: &[
+                -387220817095602640,
+                7670488027956051434,
+                -5814394934988269602,
+                6963488331673425129,
+                -7746477323824434073,
+                4638842664576044804,
+                4055563973836251557,
+                7340772942813503715,
+                899500042729951891,
+                339124193564131278,
+                -419269694080197971,
+                4731712801945566498,
+                5779839726284243674,
+                1512078297647971817,
+                -8126092724265204651,
+                5372598140014343458,
+                -6020018847559600310,
+                2329674289932552282,
+                4583430328394124099,
+                7663820751530072701,
+                7047313956193541410,
+                8753754664569715778,
+                -8011998662399439287,
+                5436560415803235413,
+                4755626690218972427,
+                -486848057590013390,
+                2747010795021364519,
+                5128883122474573813,
+                2793933394770713371,
+                -8256319093724741616,
+                -6544229947197588584,
+                -4393544057723400070,
+                1984343765214259754,
+                -7861804206144978731,
+                5842216545888279927,
+            ],
+            hash: -5088414790532291893,
+            tiles: "",
+            spawned: &[
+                "ChestMinecartEntity -2519.5 13.5 -74.5",
+                "ChestMinecartEntity -2485.5 42.5 -33.5",
+                "ChestMinecartEntity -2420.5 32.5 -30.5",
+            ],
+        },
+    ];
+
+    #[test]
+    fn overlapping_starts_follow_vanilla_map_order() {
+        for c in &CASES {
+            let mut s = Structures::new(0, WorldType::Default);
+            let (gx0, gx1, gz0, gz1) = c.generate;
+            for x in gx0..=gx1 {
+                for z in gz0..=gz1 {
+                    s.carve(Kind::Mineshaft, x, z);
+                }
+            }
+            let map = &s.starts[&Kind::Mineshaft];
+            let keys: Vec<(i32, i32)> = map
+                .walk(|_| true)
+                .into_iter()
+                .map(|i| map.starts[i].0)
+                .collect();
+            assert_eq!(keys, c.order);
+            let mut w = FakeWorld::default();
+            let mut longs = Vec::new();
+            let (px0, px1, pz0, pz1) = c.populate;
+            for x in px0..=px1 {
+                for z in pz0..=pz1 {
+                    let mut r = JavaRandom::new(0);
+                    let k = r.next_long() / 2 * 2 + 1;
+                    let l = r.next_long() / 2 * 2 + 1;
+                    let mut r = JavaRandom::new(
+                        i64::from(x)
+                            .wrapping_mul(k)
+                            .wrapping_add(i64::from(z).wrapping_mul(l))
+                            as u64,
+                    );
+                    s.populate_kind(Kind::Mineshaft, &mut w, &mut r, x, z);
+                    longs.push(r.next_long());
+                }
+            }
+            assert_eq!(longs, c.longs);
+            assert_eq!(w.block_hash() as i64, c.hash);
+            assert_eq!(w.tile_dump(), c.tiles);
+            let spawned: Vec<String> = w
+                .spawned
+                .iter()
+                .map(|e| {
+                    let Some((_, Tag::List(pos))) = e.iter().find(|(k, _)| k == "Pos") else {
+                        panic!("no Pos")
+                    };
+                    let pos: Vec<String> = pos
+                        .iter()
+                        .map(|t| match t {
+                            Tag::Double(v) => v.to_string(),
+                            _ => String::new(),
+                        })
+                        .collect();
+                    format!("ChestMinecartEntity {}", pos.join(" "))
+                })
+                .collect();
+            assert_eq!(spawned, c.spawned);
+        }
     }
 }

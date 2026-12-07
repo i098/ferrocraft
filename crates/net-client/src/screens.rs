@@ -288,18 +288,124 @@ pub fn load_saves(saves: &Path) -> Vec<WorldSave> {
     list
 }
 
-/// The `Data` compound of a gzip NBT `level.dat`.
-fn level_data(path: &Path) -> Option<Vec<(String, Tag)>> {
+/// A gzip NBT `level.dat`.
+fn read_level(path: &Path) -> Option<Nbt> {
     use std::io::Read;
     let mut bytes = Vec::new();
     flate2::read::GzDecoder::new(std::fs::File::open(path).ok()?)
         .read_to_end(&mut bytes)
         .ok()?;
-    let nbt = Nbt::read(&mut WireReader::new(&bytes)).ok()?;
-    nbt.root.into_iter().find_map(|(k, t)| match t {
-        Tag::Compound(c) if k == "Data" => Some(c),
-        _ => None,
-    })
+    Nbt::read(&mut WireReader::new(&bytes)).ok()
+}
+
+/// `CompressedStreamTools.writeCompressed`.
+fn write_level(path: &Path, nbt: &Nbt) -> io::Result<()> {
+    use std::io::Write;
+    let mut raw = Vec::new();
+    nbt.write(&mut raw);
+    let mut gz =
+        flate2::write::GzEncoder::new(std::fs::File::create(path)?, flate2::Compression::default());
+    gz.write_all(&raw)?;
+    gz.finish().map(drop)
+}
+
+/// The `Data` compound of a gzip NBT `level.dat`.
+fn level_data(path: &Path) -> Option<Vec<(String, Tag)>> {
+    read_level(path)?
+        .root
+        .into_iter()
+        .find_map(|(k, t)| match t {
+            Tag::Compound(c) if k == "Data" => Some(c),
+            _ => None,
+        })
+}
+
+/// `SaveFormatOld.getWorldInfo(folder) != null`: the folder holds a readable world.
+pub fn world_exists(saves: &Path, folder: &str) -> bool {
+    let dir = saves.join(folder);
+    ["level.dat", "level.dat_old"]
+        .iter()
+        .any(|f| level_data(&dir.join(f)).is_some())
+}
+
+/// `SaveFormatOld.renameWorld`: set `Data.LevelName` in `level.dat`.
+pub fn rename_world(saves: &Path, folder: &str, name: &str) -> io::Result<()> {
+    let path = saves.join(folder).join("level.dat");
+    let mut nbt = read_level(&path).ok_or_else(|| invalid("unreadable level.dat"))?;
+    let Some(Tag::Compound(data)) = nbt
+        .root
+        .iter_mut()
+        .find_map(|(k, t)| (k == "Data").then_some(t))
+    else {
+        return Err(invalid("level.dat has no Data"));
+    };
+    match data.iter_mut().find(|(k, _)| k == "LevelName") {
+        Some((_, t)) => *t = Tag::String(name.to_owned()),
+        None => data.push(("LevelName".into(), Tag::String(name.to_owned()))),
+    }
+    write_level(&path, &nbt)
+}
+
+/// `SaveFormatOld.deleteWorldDirectory`.
+pub fn delete_world(saves: &Path, folder: &str) -> io::Result<()> {
+    std::fs::remove_dir_all(saves.join(folder))
+}
+
+/// The choices of `GuiCreateWorld`, as `WorldSettings`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewWorld {
+    pub name: String,
+    pub seed: i64,
+    /// `GameType` id: 0 survival, 1 creative, 3 spectator.
+    pub game_mode: i32,
+    pub structures: bool,
+    pub hardcore: bool,
+    pub cheats: bool,
+    /// `WorldType.getWorldTypeName`, such as `default` or `flat`.
+    pub generator: String,
+    pub generator_version: i32,
+}
+
+/// Writes `saves/<folder>/level.dat` as `WorldInfo.updateTagCompound` does for a new world.
+/// `initialized` 0: the server picks the spawn on the first load.
+/// shortcut: no chunks and no bonus chest; world generation is step 3 of #1027.
+pub fn create_world(saves: &Path, folder: &str, w: &NewWorld) -> io::Result<()> {
+    let dir = saves.join(folder);
+    std::fs::create_dir_all(&dir)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    let b = |v: bool| Tag::Byte(i8::from(v));
+    let data = vec![
+        ("RandomSeed".into(), Tag::Long(w.seed)),
+        ("generatorName".into(), Tag::String(w.generator.clone())),
+        ("generatorVersion".into(), Tag::Int(w.generator_version)),
+        ("generatorOptions".into(), Tag::String(String::new())),
+        ("GameType".into(), Tag::Int(w.game_mode)),
+        ("MapFeatures".into(), b(w.structures)),
+        ("SpawnX".into(), Tag::Int(0)),
+        ("SpawnY".into(), Tag::Int(0)),
+        ("SpawnZ".into(), Tag::Int(0)),
+        ("Time".into(), Tag::Long(0)),
+        ("DayTime".into(), Tag::Long(0)),
+        ("SizeOnDisk".into(), Tag::Long(0)),
+        ("LastPlayed".into(), Tag::Long(now)),
+        ("LevelName".into(), Tag::String(w.name.clone())),
+        ("version".into(), Tag::Int(19133)),
+        ("clearWeatherTime".into(), Tag::Int(0)),
+        ("rainTime".into(), Tag::Int(0)),
+        ("raining".into(), b(false)),
+        ("thunderTime".into(), Tag::Int(0)),
+        ("thundering".into(), b(false)),
+        ("hardcore".into(), b(w.hardcore)),
+        ("initialized".into(), b(false)),
+        ("allowCommands".into(), b(w.cheats)),
+    ];
+    let nbt = Nbt {
+        name: String::new(),
+        root: vec![("Data".into(), Tag::Compound(data))],
+    };
+    write_level(&dir.join("level.dat"), &nbt)
 }
 
 fn world_save(folder: String, data: &[(String, Tag)]) -> Option<WorldSave> {
@@ -429,6 +535,35 @@ mod tests {
         let names: Vec<&str> = s.iter().map(|w| w.name.as_str()).collect();
         assert_eq!(names, ["New World", "old"]);
         assert!(s[0].cheats && s[0].game_mode == 1 && !s[1].cheats);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn create_rename_delete_round_trip() {
+        let dir = std::env::temp_dir().join(format!("fc-new-{}", std::process::id()));
+        let w = NewWorld {
+            name: "Mine".into(),
+            seed: 5,
+            game_mode: 1,
+            structures: true,
+            hardcore: false,
+            cheats: true,
+            generator: "flat".into(),
+            generator_version: 0,
+        };
+        assert!(!world_exists(&dir, "a"));
+        create_world(&dir, "a", &w).unwrap();
+        assert!(world_exists(&dir, "a"));
+        rename_world(&dir, "a", "Renamed").unwrap();
+        let s = load_saves(&dir);
+        assert_eq!(
+            (s[0].name.as_str(), s[0].game_mode, s[0].cheats),
+            ("Renamed", 1, true)
+        );
+        let data = level_data(&dir.join("a/level.dat")).unwrap();
+        assert!(data.contains(&("RandomSeed".into(), Tag::Long(5))));
+        delete_world(&dir, "a").unwrap();
+        assert!(load_saves(&dir).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

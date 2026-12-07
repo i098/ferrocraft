@@ -7,6 +7,7 @@
 mod achievements;
 mod book;
 mod connecting;
+mod create_world;
 mod death;
 mod disconnect;
 mod language;

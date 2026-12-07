@@ -1,10 +1,11 @@
-//! `GuiSelectWorld` with its world list.
+//! `GuiSelectWorld` with its world list, and `GuiRenameWorld`.
 
+use super::create_world::CreateWorld;
 use super::{
-    centered, default_background, draw_buttons, press, release_all, text, Button, Canvas, Ctx, Nav,
-    Screen, ScrollList, WHITE,
+    centered, default_background, draw_buttons, key, press, release_all, text, Button, Canvas, Ctx,
+    Mods, Nav, Screen, ScrollList, TextField, YesNo, GRAY_LABEL, WHITE,
 };
-use ferrocraft_net_client::{load_saves, WorldSave};
+use ferrocraft_net_client::{delete_world, load_saves, rename_world, WorldSave};
 
 const CANCEL: i32 = 0;
 const SELECT: i32 = 1;
@@ -62,6 +63,45 @@ impl SelectWorld {
         text(c, &when, x + 2, y + 12, GRAY);
         text(c, &detail, x + 2, y + 22, GRAY);
     }
+
+    /// `List.elementClicked`: a selection enables the buttons that act on one world.
+    /// shortcut: Play needs the integrated server (#1027 step 4) and Re-Create is not built, so
+    /// both stay disabled; vanilla enables them here too.
+    fn update_buttons(&mut self) {
+        let one = self.selected.is_some();
+        for b in &mut self.buttons {
+            b.enabled = match b.id {
+                CANCEL | CREATE => true,
+                RENAME | DELETE => one,
+                _ => false,
+            };
+        }
+    }
+
+    fn act(&mut self, id: i32, ctx: &Ctx) -> Option<Nav> {
+        let sel = self.selected.and_then(|i| self.saves.get(i));
+        match id {
+            CANCEL => self.parent.take().map(Nav::Open),
+            CREATE => Some(Nav::Child(Box::new(|p| Box::new(CreateWorld::new(p))))),
+            RENAME => {
+                let s = sel?.clone();
+                Some(Nav::Child(Box::new(move |p| {
+                    Box::new(RenameWorld::new(p, s.folder, s.name))
+                })))
+            }
+            DELETE => {
+                // `GuiSelectWorld.makeDeleteWorldYesNo`.
+                let title = ctx.tr("selectWorld.deleteQuestion");
+                let msg = format!("'{}' {}", sel?.name, ctx.tr("selectWorld.deleteWarning"));
+                let (yes, no) = (ctx.tr("selectWorld.deleteButton"), ctx.tr("gui.cancel"));
+                let i = self.selected? as i32;
+                Some(Nav::Child(Box::new(move |p| {
+                    Box::new(YesNo::new(p, title, msg, yes, no, i))
+                })))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// `new SimpleDateFormat()` in the en_US locale: `M/d/yy h:mm a`.
@@ -114,11 +154,7 @@ impl Screen for SelectWorld {
             ),
             Button::new(CANCEL, w / 2 + 82, h - 28, 72, 20, t("gui.cancel")),
         ];
-        // shortcut: Play needs the integrated server (#1027 step 4); Create, Rename, Delete and
-        // Re-Create come in step 2. Vanilla enables Create always and the rest on a selection.
-        for b in self.buttons.iter_mut().filter(|b| b.id != CANCEL) {
-            b.enabled = false;
-        }
+        self.update_buttons();
     }
 
     fn draw(&mut self, c: &mut dyn Canvas, mx: i32, my: i32, ctx: &mut Ctx) {
@@ -140,8 +176,8 @@ impl Screen for SelectWorld {
     }
 
     fn click(&mut self, x: i32, y: i32, mb: i32, ctx: &mut Ctx) -> Option<Nav> {
-        if press(&mut self.buttons, x, y, mb, ctx) == Some(CANCEL) {
-            return self.parent.take().map(Nav::Open);
+        if let Some(id) = press(&mut self.buttons, x, y, mb, ctx) {
+            return self.act(id, ctx);
         }
         let n = self.saves.len();
         if mb != 0 {
@@ -152,6 +188,7 @@ impl Screen for SelectWorld {
         if y >= self.list.top && y <= self.list.bottom {
             if let Some(i) = self.list.row_at(x, y, n) {
                 self.selected = Some(i);
+                self.update_buttons();
             }
         }
         None
@@ -165,6 +202,107 @@ impl Screen for SelectWorld {
 
     fn scroll(&mut self, dir: i32, _ctx: &mut Ctx) {
         self.list.wheel(dir, self.saves.len());
+    }
+
+    /// `confirmClicked` after the delete question; [`Screen::init`] then reads the list again.
+    fn confirm(&mut self, yes: bool, id: i32, ctx: &mut Ctx) -> Option<Nav> {
+        let folder = self.saves.get(id as usize).map(|s| s.folder.as_str());
+        if let (true, Some(folder)) = (yes, folder) {
+            if let Err(e) = delete_world(&ctx.game_dir.join("saves"), folder) {
+                eprintln!("Couldn't delete world {folder}: {e}");
+            }
+        }
+        None
+    }
+}
+
+/// `GuiRenameWorld`.
+struct RenameWorld {
+    parent: Option<Box<dyn Screen>>,
+    folder: String,
+    field: TextField,
+    buttons: Vec<Button>,
+}
+
+impl RenameWorld {
+    fn new(parent: Box<dyn Screen>, folder: String, name: String) -> RenameWorld {
+        let mut field = TextField::new(0, 0, 200, 20);
+        field.text = name;
+        RenameWorld {
+            parent: Some(parent),
+            folder,
+            field,
+            buttons: Vec::new(),
+        }
+    }
+
+    fn done(&mut self, rename: bool, ctx: &mut Ctx) -> Option<Nav> {
+        if rename {
+            let saves = ctx.game_dir.join("saves");
+            if let Err(e) = rename_world(&saves, &self.folder, self.field.text.trim()) {
+                eprintln!("Couldn't rename world {}: {e}", self.folder);
+            }
+        }
+        self.parent.take().map(Nav::Open)
+    }
+}
+
+impl Screen for RenameWorld {
+    fn init(&mut self, ctx: &mut Ctx) {
+        let (w, h) = (ctx.width, ctx.height);
+        self.buttons = vec![
+            Button::wide(
+                0,
+                w / 2 - 100,
+                h / 4 + 96 + 12,
+                ctx.tr("selectWorld.renameButton"),
+            ),
+            Button::wide(1, w / 2 - 100, h / 4 + 120 + 12, ctx.tr("gui.cancel")),
+        ];
+        let name = std::mem::take(&mut self.field.text);
+        self.field = TextField::new(w / 2 - 100, 60, 200, 20);
+        self.field.set_focused(true);
+        self.field.set(&name, ctx.metrics);
+    }
+
+    fn tick(&mut self, _ctx: &mut Ctx) -> Option<Nav> {
+        self.field.tick();
+        None
+    }
+
+    fn draw(&mut self, c: &mut dyn Canvas, mx: i32, my: i32, ctx: &mut Ctx) {
+        default_background(c, ctx);
+        let cx = ctx.width / 2;
+        centered(c, &ctx.tr("selectWorld.renameTitle"), cx, 20, WHITE);
+        text(
+            c,
+            &ctx.tr("selectWorld.enterName"),
+            cx - 100,
+            47,
+            GRAY_LABEL,
+        );
+        self.field.draw(c);
+        draw_buttons(&mut self.buttons, c, mx, my);
+    }
+
+    /// No Escape: `GuiRenameWorld.keyTyped` does not call the base method.
+    fn key(&mut self, code: i32, ch: char, mods: Mods, ctx: &mut Ctx) -> Option<Nav> {
+        self.field.key(code, ch, mods, ctx.metrics, ctx.clipboard);
+        self.buttons[0].enabled = !self.field.text.trim().is_empty();
+        if code == key::RETURN || code == key::NUMPAD_ENTER {
+            return self.done(true, ctx);
+        }
+        None
+    }
+
+    fn click(&mut self, x: i32, y: i32, mb: i32, ctx: &mut Ctx) -> Option<Nav> {
+        let pressed = press(&mut self.buttons, x, y, mb, ctx);
+        self.field.click(x, y, mb, ctx.metrics);
+        self.done(pressed? == 0, ctx)
+    }
+
+    fn release(&mut self, _x: i32, _y: i32, _b: i32, _ctx: &mut Ctx) {
+        release_all(&mut self.buttons);
     }
 }
 

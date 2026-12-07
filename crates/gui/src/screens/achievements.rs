@@ -183,7 +183,7 @@ const WIDTH: i32 = 256;
 const HEIGHT: i32 = 202;
 
 /// `String.hashCode`.
-fn java_hash(s: &str) -> i32 {
+pub(super) fn java_hash(s: &str) -> i32 {
     s.encode_utf16()
         .fold(0i32, |h, u| h.wrapping_mul(31).wrapping_add(i32::from(u)))
 }

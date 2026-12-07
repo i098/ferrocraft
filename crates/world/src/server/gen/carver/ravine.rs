@@ -2,8 +2,10 @@
 
 use std::f32::consts::PI;
 
-use super::{Box3, Ctx, JavaRandom, DIRT, FLOWING_LAVA, GRASS, RANGE, STONE};
-use crate::{cos, sin};
+use super::{Box3, Ctx, Damping, Heading, JavaRandom, DIRT, FLOWING_LAVA, GRASS, RANGE, STONE};
+use crate::sin;
+
+const DAMPING: Damping = Damping(0.7, 0.05, 0.05, 0.8, 0.5);
 
 /// `MapGenRavine.recursiveGenerate`.
 pub(super) fn recursive_generate(c: &mut Ctx, rng: &mut JavaRandom, x: i32, z: i32) {
@@ -21,8 +23,8 @@ pub(super) fn recursive_generate(c: &mut Ctx, rng: &mut JavaRandom, x: i32, z: i
 }
 
 /// `MapGenRavine.func_180707_a`, as `recursiveGenerate` calls it (step 0, vertical scale 3).
-fn tunnel(c: &mut Ctx, seed: i64, mut pos: [f64; 3], size: f32, mut yaw: f32, mut pitch: f32) {
-    let (mut d_yaw, mut d_pitch) = (0.0_f32, 0.0_f32);
+fn tunnel(c: &mut Ctx, seed: i64, mut pos: [f64; 3], size: f32, yaw: f32, pitch: f32) {
+    let mut hd = Heading::new(yaw, pitch);
     let mut r = JavaRandom::new(seed as u64);
     let i = RANGE * 16 - 16;
     let max_step = i - r.next_int(i / 4);
@@ -40,17 +42,7 @@ fn tunnel(c: &mut Ctx, seed: i64, mut pos: [f64; 3], size: f32, mut yaw: f32, mu
         let mut v = h * 3.0;
         h *= f64::from(r.next_float()) * 0.25 + 0.75;
         v *= f64::from(r.next_float()) * 0.25 + 0.75;
-        let (pc, ps) = (cos(pitch), sin(pitch));
-        pos[0] += f64::from(cos(yaw) * pc);
-        pos[1] += f64::from(ps);
-        pos[2] += f64::from(sin(yaw) * pc);
-        pitch *= 0.7;
-        pitch += d_pitch * 0.05;
-        yaw += d_yaw * 0.05;
-        d_pitch *= 0.8;
-        d_yaw *= 0.5;
-        d_pitch += (r.next_float() - r.next_float()) * r.next_float() * 2.0;
-        d_yaw += (r.next_float() - r.next_float()) * r.next_float() * 4.0;
+        hd.advance(&mut pos, &mut r, &DAMPING);
         if r.next_int(4) == 0 {
             continue;
         }
@@ -72,30 +64,38 @@ fn fill(c: &mut Ctx, b: &Box3, pos: [f64; 3], h: f64, v: f64, widths: &[f32; 256
         for z in b.z0..b.z1 {
             let dz = (f64::from(z + c.cz * 16) + 0.5 - pos[2]) / h;
             let r2 = dx * dx + dz * dz;
-            if r2 >= 1.0 {
-                continue;
+            if r2 < 1.0 {
+                fill_column(c, b, [x, z], r2, [pos[1], v], widths);
             }
-            let mut opened_grass = false;
-            for y in (b.y0 + 1..=b.y1).rev() {
-                let dy = (f64::from(y - 1) + 0.5 - pos[1]) / v;
-                if r2 * f64::from(widths[(y - 1) as usize]) + dy * dy / 6.0 >= 1.0 {
-                    continue;
-                }
-                let here = c.get(x, y, z) >> 4;
-                if here == GRASS {
-                    opened_grass = true;
-                }
-                if !matches!(here, STONE | DIRT | GRASS) {
-                    continue;
-                }
-                if y - 1 < 10 {
-                    c.set(x, y, z, FLOWING_LAVA << 4);
-                } else {
-                    c.set(x, y, z, super::AIR);
-                    if opened_grass {
-                        c.restore_top(x, y - 1, z, false);
-                    }
-                }
+        }
+    }
+}
+
+fn fill_column(
+    c: &mut Ctx,
+    b: &Box3,
+    [x, z]: [i32; 2],
+    r2: f64,
+    [py, v]: [f64; 2],
+    widths: &[f32; 256],
+) {
+    let mut opened_grass = false;
+    for y in (b.y0 + 1..=b.y1).rev() {
+        let dy = (f64::from(y - 1) + 0.5 - py) / v;
+        if r2 * f64::from(widths[(y - 1) as usize]) + dy * dy / 6.0 >= 1.0 {
+            continue;
+        }
+        let here = c.get(x, y, z) >> 4;
+        opened_grass |= here == GRASS;
+        if !matches!(here, STONE | DIRT | GRASS) {
+            continue;
+        }
+        if y - 1 < 10 {
+            c.set(x, y, z, FLOWING_LAVA << 4);
+        } else {
+            c.set(x, y, z, super::AIR);
+            if opened_grass {
+                c.restore_top(x, y - 1, z, false);
             }
         }
     }

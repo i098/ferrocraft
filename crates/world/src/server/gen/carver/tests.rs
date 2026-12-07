@@ -6,30 +6,26 @@ use super::carve;
 /// The primer the Java harness fills; `wet` columns hold sand (red at odd x) under water.
 fn terrain(x: i32, y: i32, z: i32) -> u16 {
     let h = 58 + ((x * 3 + z * 5) & 3);
-    let wet = (x / 4 + z / 4) % 3 == 0;
-    let sand = (12 << 4) | (x & 1) as u16;
     match y {
         0 => 7 << 4,
         30 if (x + z) % 5 == 0 => 172 << 4,
         _ if y <= h => 1 << 4,
         _ if x == z && y == h + 1 => 13 << 4,
-        _ if y <= h + 3 => {
-            if wet {
-                sand
-            } else {
-                3 << 4
-            }
-        }
-        _ if y == h + 4 => {
-            if wet {
-                sand
-            } else if z == 15 {
-                110 << 4
-            } else {
-                2 << 4
-            }
-        }
-        _ if wet && y <= h + 6 => 9 << 4,
+        _ => surface(x, y - h, z),
+    }
+}
+
+/// The layers above the stone line, `d` blocks over height `h`.
+fn surface(x: i32, d: i32, z: i32) -> u16 {
+    let wet = (x / 4 + z / 4) % 3 == 0;
+    let sand = (12 << 4) | (x & 1) as u16;
+    let (dry_top, dry_fill) = (if z == 15 { 110 << 4 } else { 2 << 4 }, 3 << 4);
+    match (d, wet) {
+        (1..=3, true) => sand,
+        (1..=3, false) => dry_fill,
+        (4, true) => sand,
+        (4, false) => dry_top,
+        (5..=6, true) => 9 << 4,
         _ => 0,
     }
 }

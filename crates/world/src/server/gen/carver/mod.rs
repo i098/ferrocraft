@@ -108,25 +108,26 @@ impl Ctx<'_> {
             z0: (crate::floor(pos[2] - h) - self.cz * 16 - 1).max(0),
             z1: (crate::floor(pos[2] + h) - self.cz * 16 + 1).min(16),
         };
-        for x in b.x0..b.x1 {
-            for z in b.z0..b.z1 {
-                let mut y = b.y1 + 1;
-                while y >= b.y0 - 1 {
-                    if (0..256).contains(&y) {
-                        if matches!(self.get(x, y, z) >> 4, FLOWING_WATER | WATER) {
-                            return None;
-                        }
-                        // Inside the wall only the bottom layer is checked.
-                        if y != b.y0 - 1 && x != b.x0 && x != b.x1 - 1 && z != b.z0 && z != b.z1 - 1
-                        {
-                            y = b.y0;
-                        }
-                    }
-                    y -= 1;
+        let wet = (b.x0..b.x1).any(|x| (b.z0..b.z1).any(|z| self.column_wet(&b, x, z)));
+        (!wet).then_some(b)
+    }
+
+    /// Whether water lies in the box column (`x`, `z`); inside the wall only the bottom layer is checked.
+    fn column_wet(&self, b: &Box3, x: i32, z: i32) -> bool {
+        let wall = x == b.x0 || x == b.x1 - 1 || z == b.z0 || z == b.z1 - 1;
+        let mut y = b.y1 + 1;
+        while y >= b.y0 - 1 {
+            if (0..256).contains(&y) {
+                if matches!(self.get(x, y, z) >> 4, FLOWING_WATER | WATER) {
+                    return true;
+                }
+                if y != b.y0 - 1 && !wall {
+                    y = b.y0;
                 }
             }
+            y -= 1;
         }
-        Some(b)
+        false
     }
 }
 
@@ -160,3 +161,39 @@ fn out_of_reach(cx: i32, cz: i32, pos: [f64; 3], left: i32, size: f32) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+/// Heading of a carving tunnel; `advance` moves one step and perturbs it with the vanilla RNG order.
+pub(super) struct Heading {
+    pub yaw: f32,
+    pub pitch: f32,
+    d_yaw: f32,
+    d_pitch: f32,
+}
+
+/// Per-carver damping: pitch decay, pitch gain, yaw gain, pitch-delta decay, yaw-delta decay.
+pub(super) struct Damping(pub f32, pub f32, pub f32, pub f32, pub f32);
+
+impl Heading {
+    pub fn new(yaw: f32, pitch: f32) -> Self {
+        Self {
+            yaw,
+            pitch,
+            d_yaw: 0.0,
+            d_pitch: 0.0,
+        }
+    }
+
+    pub fn advance(&mut self, pos: &mut [f64; 3], r: &mut JavaRandom, k: &Damping) {
+        let (pc, ps) = (crate::cos(self.pitch), crate::sin(self.pitch));
+        pos[0] += f64::from(crate::cos(self.yaw) * pc);
+        pos[1] += f64::from(ps);
+        pos[2] += f64::from(crate::sin(self.yaw) * pc);
+        self.pitch *= k.0;
+        self.pitch += self.d_pitch * k.1;
+        self.yaw += self.d_yaw * k.2;
+        self.d_pitch *= k.3;
+        self.d_yaw *= k.4;
+        self.d_pitch += (r.next_float() - r.next_float()) * r.next_float() * 2.0;
+        self.d_yaw += (r.next_float() - r.next_float()) * r.next_float() * 4.0;
+    }
+}

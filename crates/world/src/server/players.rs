@@ -20,6 +20,7 @@ use ferrocraft_protocol::{
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 
 mod chunks;
+mod dig;
 mod join;
 mod others;
 
@@ -112,7 +113,7 @@ impl Player {
 
     /// Reads what the client sent, then sends what changed. `Err` ends the connection.
     /// `online` is the count of players in the game, for a status request.
-    pub(super) fn tick(&mut self, world: &World, online: usize) -> io::Result<()> {
+    pub(super) fn tick(&mut self, world: &mut World, online: usize) -> io::Result<()> {
         loop {
             match self.rx.try_recv() {
                 Ok(m) if m.is_empty() => return Err(io::ErrorKind::ConnectionAborted.into()),
@@ -136,7 +137,7 @@ impl Player {
         Ok(())
     }
 
-    fn handle(&mut self, frame: &[u8], world: &World, online: usize) -> io::Result<()> {
+    fn handle(&mut self, frame: &[u8], world: &mut World, online: usize) -> io::Result<()> {
         match self.state {
             State::Handshake => {
                 let handshake::Serverbound::Handshake(h) =
@@ -154,7 +155,7 @@ impl Player {
                     return Err(bad("encryption on a local channel".into()))
                 }
             },
-            State::Play => self.handle_play(frame)?,
+            State::Play => self.handle_play(frame, world)?,
         }
         Ok(())
     }
@@ -182,7 +183,7 @@ impl Player {
         }
     }
 
-    fn handle_play(&mut self, frame: &[u8]) -> io::Result<()> {
+    fn handle_play(&mut self, frame: &[u8], world: &mut World) -> io::Result<()> {
         match sb::Packet::decode(frame) {
             Ok(sb::Packet::PlayerPosition(p)) => self.pos = [p.x, p.y, p.z],
             Ok(sb::Packet::PlayerLook(p)) => self.look = (p.yaw, p.pitch),
@@ -190,8 +191,9 @@ impl Player {
                 self.pos = [p.x, p.y, p.z];
                 self.look = (p.yaw, p.pitch);
             }
+            Ok(sb::Packet::PlayerDigging(d)) => self.dig(&d, world)?,
             // shortcut: other play packets do nothing until the server runs players
-            // (dig, place, inventory, chat); add their handlers with those features.
+            // (place, inventory, chat); add their handlers with those features.
             Ok(_) | Err(Error::UnknownPacket(_)) => {}
             Err(e) => return Err(to_io(e)),
         }

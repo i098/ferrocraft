@@ -9,6 +9,7 @@
 
 mod column;
 mod entities;
+pub mod gen;
 mod lan;
 mod players;
 

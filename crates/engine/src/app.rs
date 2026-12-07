@@ -190,6 +190,9 @@ pub struct App {
     awaiting_terrain: bool,
     /// A server pack offer that arrived before that screen closed; the prompt opens once it has.
     pending_pack: Option<(String, String)>,
+    /// `S36` sign editor to open once the packet batch is applied: vanilla's `GuiEditSign`
+    /// reads the sign's block on its first frame, after the block change that follows `S36`.
+    pending_sign: Option<[i32; 3]>,
     cursor: (f64, f64),
     ctrl: bool,
     shift: bool,
@@ -280,6 +283,7 @@ impl App {
             hand_stack: None,
             awaiting_terrain: false,
             pending_pack: None,
+            pending_sign: None,
             cursor: (0.0, 0.0),
             ctrl: false,
             shift: false,

@@ -361,6 +361,9 @@ impl App {
         for ev in events {
             self.on_event(ev, &mut dirty);
         }
+        if let Some(pos) = self.pending_sign.take() {
+            self.open_sign_editor(pos);
+        }
         if std::mem::take(&mut self.game.teleported) {
             self.send_teleport_echo();
         }
@@ -838,7 +841,7 @@ impl App {
             }
             Effect::EditSign(pos) => {
                 self.close_screens();
-                self.open_sign_editor(pos)
+                self.pending_sign = Some(pos);
             }
             Effect::RejectWindow(id) => {
                 self.container = None;

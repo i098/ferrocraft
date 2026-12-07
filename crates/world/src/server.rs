@@ -204,30 +204,21 @@ impl World {
             self.thunder_time = if self.thundering { 1 } else { 2 };
             self.rain_time = if self.raining { 1 } else { 2 };
         }
-        if self.thunder_time <= 0 {
-            self.thunder_time = if self.thundering {
-                self.rand.next_int(12000) + 3600
+        let rand = &mut self.rand;
+        step_timer(&mut self.thunder_time, &mut self.thundering, |on| {
+            if on {
+                rand.next_int(12000) + 3600
             } else {
-                self.rand.next_int(168_000) + 12000
-            };
-        } else {
-            self.thunder_time -= 1;
-            if self.thunder_time <= 0 {
-                self.thundering = !self.thundering;
+                rand.next_int(168_000) + 12000
             }
-        }
-        if self.rain_time <= 0 {
-            self.rain_time = if self.raining {
-                self.rand.next_int(12000) + 12000
+        });
+        step_timer(&mut self.rain_time, &mut self.raining, |on| {
+            if on {
+                rand.next_int(12000) + 12000
             } else {
-                self.rand.next_int(168_000) + 12000
-            };
-        } else {
-            self.rain_time -= 1;
-            if self.rain_time <= 0 {
-                self.raining = !self.raining;
+                rand.next_int(168_000) + 12000
             }
-        }
+        });
         self.total_time += 1;
         if self.daylight_cycle {
             self.day_time += 1;
@@ -372,6 +363,18 @@ fn run(world: &mut World, running: &AtomicBool) -> io::Result<Stats> {
         start_time,
         end_time: world.day_time,
     })
+}
+
+/// One `updateWeather` timer: reroll at zero, else count down and toggle the flag on reaching zero.
+fn step_timer(timer: &mut i32, flag: &mut bool, reroll: impl FnOnce(bool) -> i32) {
+    if *timer <= 0 {
+        *timer = reroll(*flag);
+    } else {
+        *timer -= 1;
+        if *timer <= 0 {
+            *flag = !*flag;
+        }
+    }
 }
 
 #[cfg(test)]

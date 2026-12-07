@@ -797,8 +797,9 @@ fn arm_box_faces(
         face([0.0, -1.0, 0.0], [[x0, x1], [z0, z1]], &|x, z| {
             ([x, y0, z], tx + 4.0 + (x - x0), ty + 4.0 - (z - z0))
         }),
+        // `ModelBox` flips the bottom v: the front edge (z min) takes row v + d.
         face([0.0, 1.0, 0.0], [[x0, x1], [z0, z1]], &|x, z| {
-            ([x, y1, z], tx + 4.0 + w + (x - x0), ty + (z - z0))
+            ([x, y1, z], tx + 4.0 + w + (x - x0), ty + 4.0 - (z - z0))
         }),
     ];
     // A grown box moves each corner away from the box centre.

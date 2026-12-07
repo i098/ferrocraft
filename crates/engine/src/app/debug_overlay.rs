@@ -182,9 +182,10 @@ static CPU: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         .and_then(|l| l.split_once(':'))
         .map(|(_, m)| m.split_whitespace().collect::<Vec<_>>().join(" "));
     match model {
+        // oshi `getLogicalProcessorCount`: every logical CPU on the host, not this process's affinity mask.
         Some(m) => format!(
             "{}x {m}",
-            std::thread::available_parallelism().map_or(1, usize::from)
+            info.lines().filter(|l| l.starts_with("processor")).count()
         ),
         None => "<unknown>".to_owned(),
     }

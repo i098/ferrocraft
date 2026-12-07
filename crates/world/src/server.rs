@@ -1,0 +1,436 @@
+//! Integrated server tick loop, ported from vanilla 1.8.9 `MinecraftServer.run` and the
+//! world-info part of `WorldServer.tick` (total time, day time, weather timers).
+//!
+//! `Server::start` loads `level.dat` and every region of an existing world on a new thread, ticks
+//! it at 20 TPS and saves it when `Server::stop` is called. Chunks stay as region NBT bytes: no
+//! world generation, block ticks, entities or players yet.
+
+use std::{
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    },
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use ferrocraft_protocol::{
+    nbt::{Compound, Nbt, Tag},
+    Reader, Wire,
+};
+use flate2::{read::GzDecoder, write::GzEncoder, Compression};
+
+use crate::region::Region;
+
+/// `MinecraftServer.run` ticks once per 50 ms.
+const TICK_MS: u64 = 50;
+/// `MinecraftServer.run` drops the backlog over 2 s ("Can't keep up!").
+const MAX_BEHIND_MS: u64 = 2000;
+
+fn bad(msg: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, msg)
+}
+
+/// `java.util.Random`, as `World.rand` uses it for the weather timers.
+struct JavaRandom(u64);
+
+impl JavaRandom {
+    const MUL: u64 = 0x5DEE_CE66D;
+    const MASK: u64 = (1 << 48) - 1;
+
+    fn new(seed: u64) -> Self {
+        Self((seed ^ Self::MUL) & Self::MASK)
+    }
+
+    fn next(&mut self, bits: u32) -> i32 {
+        self.0 = (self.0.wrapping_mul(Self::MUL).wrapping_add(0xB)) & Self::MASK;
+        (self.0 >> (48 - bits)) as i32
+    }
+
+    fn next_int(&mut self, bound: i32) -> i32 {
+        if (bound as u32).is_power_of_two() {
+            return ((i64::from(bound) * i64::from(self.next(31))) >> 31) as i32;
+        }
+        loop {
+            let bits = self.next(31);
+            let val = bits % bound;
+            if bits - val + (bound - 1) >= 0 {
+                return val;
+            }
+        }
+    }
+}
+
+/// `level.dat`: the root compound, with its `Data` compound taken out for direct access.
+struct LevelInfo {
+    nbt: Nbt,
+    /// Index of `Data` in `nbt.root`; its slot holds an empty compound until `write`.
+    data_at: usize,
+    data: Compound,
+}
+
+impl LevelInfo {
+    fn read(gz: &[u8]) -> io::Result<Self> {
+        let mut raw = Vec::new();
+        GzDecoder::new(gz).read_to_end(&mut raw)?;
+        let mut nbt =
+            Nbt::read(&mut Reader::new(&raw)).map_err(|e| bad(format!("level.dat: {e:?}")))?;
+        let Some((data_at, Tag::Compound(data))) = nbt
+            .root
+            .iter_mut()
+            .enumerate()
+            .find(|(_, (k, _))| k == "Data")
+            .map(|(i, (_, t))| (i, std::mem::replace(t, Tag::Compound(Vec::new()))))
+        else {
+            return Err(bad("level.dat: no Data compound".into()));
+        };
+        Ok(Self { nbt, data_at, data })
+    }
+
+    fn write(&mut self) -> io::Result<Vec<u8>> {
+        self.nbt.root[self.data_at].1 = Tag::Compound(std::mem::take(&mut self.data));
+        let mut raw = Vec::new();
+        self.nbt.write(&mut raw);
+        let slot = &mut self.nbt.root[self.data_at].1;
+        if let Tag::Compound(data) = std::mem::replace(slot, Tag::Compound(Vec::new())) {
+            self.data = data;
+        }
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(&raw)?;
+        enc.finish()
+    }
+
+    fn get(&self, key: &str) -> Option<&Tag> {
+        self.data.iter().find(|(k, _)| k == key).map(|(_, t)| t)
+    }
+
+    fn long(&self, key: &str) -> i64 {
+        match self.get(key) {
+            Some(Tag::Long(v)) => *v,
+            _ => 0,
+        }
+    }
+
+    fn int(&self, key: &str) -> i32 {
+        match self.get(key) {
+            Some(Tag::Int(v)) => *v,
+            _ => 0,
+        }
+    }
+
+    fn flag(&self, key: &str) -> bool {
+        matches!(self.get(key), Some(Tag::Byte(v)) if *v != 0)
+    }
+
+    /// `GameRules.getBoolean`: a missing rule is true for `doDaylightCycle`.
+    fn daylight_cycle(&self) -> bool {
+        match self.get("GameRules") {
+            Some(Tag::Compound(rules)) => !matches!(
+                rules.iter().find(|(k, _)| k == "doDaylightCycle"),
+                Some((_, Tag::String(v))) if v != "true"
+            ),
+            _ => true,
+        }
+    }
+
+    fn set(&mut self, key: &str, tag: Tag) {
+        match self.data.iter_mut().find(|(k, _)| k == key) {
+            Some(slot) => slot.1 = tag,
+            None => self.data.push((key.to_owned(), tag)),
+        }
+    }
+}
+
+/// The time and weather state that `WorldServer.tick` changes each tick.
+struct World {
+    dir: PathBuf,
+    info: LevelInfo,
+    regions: Vec<(PathBuf, Region)>,
+    rand: JavaRandom,
+    total_time: i64,
+    day_time: i64,
+    daylight_cycle: bool,
+    clear_weather_time: i32,
+    rain_time: i32,
+    raining: bool,
+    thunder_time: i32,
+    thundering: bool,
+}
+
+impl World {
+    fn load(dir: &Path) -> io::Result<Self> {
+        let info = LevelInfo::read(&fs::read(dir.join("level.dat"))?)?;
+        let mut regions = Vec::new();
+        let region_dir = dir.join("region");
+        if region_dir.is_dir() {
+            for entry in fs::read_dir(&region_dir)? {
+                let path = entry?.path();
+                if path.extension().is_some_and(|e| e == "mca") {
+                    // shortcut: every region stays in memory, upgrade to on-demand chunk loading when
+                    // the server loads chunks around players (step 4).
+                    let region = Region::read(&fs::read(&path)?).map_err(|e| {
+                        io::Error::new(e.kind(), format!("{}: {e}", path.display()))
+                    })?;
+                    regions.push((path, region));
+                }
+            }
+        }
+        let seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64);
+        Ok(Self {
+            dir: dir.to_owned(),
+            total_time: info.long("Time"),
+            day_time: info.long("DayTime"),
+            daylight_cycle: info.daylight_cycle(),
+            clear_weather_time: info.int("clearWeatherTime"),
+            rain_time: info.int("rainTime"),
+            raining: info.flag("raining"),
+            thunder_time: info.int("thunderTime"),
+            thundering: info.flag("thundering"),
+            info,
+            regions,
+            rand: JavaRandom::new(seed),
+        })
+    }
+
+    /// `World.updateWeather` (overworld timers only), then the time step of `WorldServer.tick`.
+    fn tick(&mut self) {
+        if self.clear_weather_time > 0 {
+            self.clear_weather_time -= 1;
+            self.thunder_time = if self.thundering { 1 } else { 2 };
+            self.rain_time = if self.raining { 1 } else { 2 };
+        }
+        let rand = &mut self.rand;
+        step_timer(&mut self.thunder_time, &mut self.thundering, |on| {
+            if on {
+                rand.next_int(12000) + 3600
+            } else {
+                rand.next_int(168_000) + 12000
+            }
+        });
+        step_timer(&mut self.rain_time, &mut self.raining, |on| {
+            if on {
+                rand.next_int(12000) + 12000
+            } else {
+                rand.next_int(168_000) + 12000
+            }
+        });
+        self.total_time += 1;
+        if self.daylight_cycle {
+            self.day_time += 1;
+        }
+    }
+
+    /// `SaveHandler.saveWorldInfo` (level.dat_new, level.dat_old, rename) and the region writes.
+    fn save(&mut self) -> io::Result<()> {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        let info = &mut self.info;
+        info.set("Time", Tag::Long(self.total_time));
+        info.set("DayTime", Tag::Long(self.day_time));
+        info.set("clearWeatherTime", Tag::Int(self.clear_weather_time));
+        info.set("rainTime", Tag::Int(self.rain_time));
+        info.set("raining", Tag::Byte(i8::from(self.raining)));
+        info.set("thunderTime", Tag::Int(self.thunder_time));
+        info.set("thundering", Tag::Byte(i8::from(self.thundering)));
+        info.set("LastPlayed", Tag::Long(now_ms));
+        for (path, region) in &self.regions {
+            let tmp = path.with_extension("mca.tmp");
+            fs::write(&tmp, region.write()?)?;
+            fs::rename(&tmp, path)?;
+        }
+        let (new, cur, old) = (
+            self.dir.join("level.dat_new"),
+            self.dir.join("level.dat"),
+            self.dir.join("level.dat_old"),
+        );
+        fs::write(&new, info.write()?)?;
+        if old.exists() {
+            fs::remove_file(&old)?;
+        }
+        if cur.exists() {
+            fs::rename(&cur, &old)?;
+        }
+        fs::rename(&new, &cur)
+    }
+}
+
+/// What the tick loop did, returned by `Server::stop`.
+#[derive(Clone, Debug)]
+pub struct Stats {
+    pub ticks: u64,
+    pub elapsed: Duration,
+    /// The longest single tick.
+    pub max_tick: Duration,
+    pub chunks: usize,
+    pub start_time: i64,
+    pub end_time: i64,
+}
+
+impl Stats {
+    pub fn tps(&self) -> f64 {
+        self.ticks as f64 / self.elapsed.as_secs_f64()
+    }
+}
+
+/// A running integrated server thread.
+pub struct Server {
+    running: Arc<AtomicBool>,
+    thread: thread::JoinHandle<io::Result<Stats>>,
+}
+
+impl Server {
+    /// Loads the world in `dir` on a new thread and starts ticking. Returns after the load, so a
+    /// bad world is an error here and nothing is saved.
+    pub fn start(dir: impl Into<PathBuf>) -> io::Result<Self> {
+        let dir = dir.into();
+        let running = Arc::new(AtomicBool::new(true));
+        let (loaded, wait) = mpsc::channel();
+        let flag = Arc::clone(&running);
+        let thread = thread::Builder::new()
+            .name("Server thread".into())
+            .spawn(move || {
+                let gone = |_| io::Error::other("Server::start stopped waiting for the load");
+                let mut world = match World::load(&dir) {
+                    Ok(w) => {
+                        loaded.send(Ok(())).map_err(gone)?;
+                        w
+                    }
+                    Err(e) => {
+                        loaded.send(Err(e)).map_err(gone)?;
+                        return Err(io::Error::other("world load failed"));
+                    }
+                };
+                run(&mut world, &flag)
+            })?;
+        match wait.recv() {
+            Ok(Ok(())) => Ok(Self { running, thread }),
+            Ok(Err(e)) => Err(e),
+            Err(_) => Err(io::Error::other("server thread ended during load")),
+        }
+    }
+
+    /// Stops the loop after the current tick, saves the world and returns the stats.
+    pub fn stop(self) -> io::Result<Stats> {
+        self.running.store(false, Ordering::Release);
+        self.thread
+            .join()
+            .map_err(|_| io::Error::other("server thread panicked"))?
+    }
+}
+
+/// `MinecraftServer.run`: catch up in 50 ms steps, sleep the rest of the step.
+fn run(world: &mut World, running: &AtomicBool) -> io::Result<Stats> {
+    let start = Instant::now();
+    let start_time = world.day_time;
+    let (mut ticks, mut max_tick) = (0u64, Duration::ZERO);
+    let mut last = Instant::now();
+    let mut behind = 0u64;
+    while running.load(Ordering::Acquire) {
+        let now = Instant::now();
+        behind += (now.duration_since(last).as_millis() as u64).min(MAX_BEHIND_MS);
+        last = now;
+        while behind > TICK_MS {
+            behind -= TICK_MS;
+            let t = Instant::now();
+            world.tick();
+            ticks += 1;
+            max_tick = max_tick.max(t.elapsed());
+        }
+        thread::sleep(Duration::from_millis(TICK_MS.saturating_sub(behind).max(1)));
+    }
+    let elapsed = start.elapsed();
+    world.save()?;
+    Ok(Stats {
+        ticks,
+        elapsed,
+        max_tick,
+        chunks: world
+            .regions
+            .iter()
+            .map(|(_, r)| {
+                (0..32)
+                    .flat_map(|z| (0..32).map(move |x| (x, z)))
+                    .filter(|&(x, z)| r.chunk(x, z).is_some())
+                    .count()
+            })
+            .sum(),
+        start_time,
+        end_time: world.day_time,
+    })
+}
+
+/// One `updateWeather` timer: reroll at zero, else count down and toggle the flag on reaching zero.
+fn step_timer(timer: &mut i32, flag: &mut bool, reroll: impl FnOnce(bool) -> i32) {
+    if *timer <= 0 {
+        *timer = reroll(*flag);
+    } else {
+        *timer -= 1;
+        if *timer <= 0 {
+            *flag = !*flag;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn java_random_matches_vanilla() {
+        // `new java.util.Random(42).nextInt(168000)` and `nextInt(12000)` (non-power-of-two path),
+        // then `nextInt(16)` (power-of-two path).
+        let mut r = JavaRandom::new(42);
+        assert_eq!(r.next_int(168_000), 31130);
+        assert_eq!(r.next_int(12000), 8763);
+        assert_eq!(r.next_int(16), 10);
+    }
+
+    #[test]
+    fn weather_timers_count_down_and_toggle() {
+        let mut w = World {
+            dir: PathBuf::new(),
+            info: LevelInfo {
+                nbt: Nbt {
+                    name: String::new(),
+                    root: vec![("Data".into(), Tag::Compound(Vec::new()))],
+                },
+                data_at: 0,
+                data: Vec::new(),
+            },
+            regions: Vec::new(),
+            rand: JavaRandom::new(1),
+            total_time: 0,
+            day_time: 0,
+            daylight_cycle: false,
+            clear_weather_time: 0,
+            rain_time: 2,
+            raining: false,
+            thunder_time: 0,
+            thundering: false,
+        };
+        w.tick();
+        assert_eq!((w.rain_time, w.raining), (1, false));
+        assert!(
+            (12000..180_000).contains(&w.thunder_time),
+            "thunder timer reset"
+        );
+        w.tick();
+        assert_eq!((w.rain_time, w.raining), (0, true));
+        w.tick();
+        assert!(
+            (12000..24000).contains(&w.rain_time),
+            "rain timer reset while raining"
+        );
+        assert_eq!(
+            (w.total_time, w.day_time),
+            (3, 0),
+            "doDaylightCycle false keeps DayTime"
+        );
+    }
+}

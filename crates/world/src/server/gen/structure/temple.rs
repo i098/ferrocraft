@@ -5,7 +5,7 @@ use ferrocraft_protocol::nbt::{Compound, Tag};
 
 use super::{
     loot::{self, e, Entry},
-    piece::{BBox, Base, Facing, AIR},
+    piece::{tile, top, BBox, Base, Facing, AIR},
     Blocks,
 };
 use crate::server::JavaRandom;
@@ -154,33 +154,15 @@ fn lever_meta(index: i32) -> u16 {
     }
 }
 
-/// `World.getTopSolidOrLiquidBlock`: above the top block that blocks movement, leaves aside.
-fn top(w: &dyn Blocks, x: i32, z: i32) -> i32 {
-    (0..256)
-        .rev()
-        .find(|&y| {
-            let id = w.get([x, y, z]) >> 4;
-            crate::shape::blocks_movement(id) && !matches!(id, 18 | 161)
-        })
-        .map_or(0, |y| y + 1)
-}
-
 /// The red mushroom flower pot: its state has meta 0, so the tile the world makes is empty.
 fn flower_pot(b: &Base, w: &mut dyn Blocks, clip: &BBox) {
     let p = b.pos(1, 3, 5);
     if clip.contains(p) {
         w.set(p, 140 << 4);
-        w.set_tile(
-            p,
-            vec![
-                ("id".into(), Tag::String("FlowerPot".into())),
-                ("x".into(), Tag::Int(p[0])),
-                ("y".into(), Tag::Int(p[1])),
-                ("z".into(), Tag::Int(p[2])),
-                ("Item".into(), Tag::String(String::new())),
-                ("Data".into(), Tag::Int(0)),
-            ],
-        );
+        let mut t = tile("FlowerPot", p);
+        t.push(("Item".into(), Tag::String(String::new())));
+        t.push(("Data".into(), Tag::Int(0)));
+        w.set_tile(p, t);
     }
 }
 

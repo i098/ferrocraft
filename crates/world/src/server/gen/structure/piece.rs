@@ -1,6 +1,8 @@
 //! Shared piece code: vanilla 1.8.9 `StructureBoundingBox`, `EnumFacing` (horizontal) and the
 //! `StructureComponent` helpers every structure piece uses.
 
+use ferrocraft_protocol::nbt::{Compound, Tag};
+
 use super::{loot, Blocks};
 use crate::server::JavaRandom;
 
@@ -151,15 +153,6 @@ impl BBox {
 
     pub fn len_z(&self) -> i32 {
         self.max_z - self.min_z + 1
-    }
-
-    /// `getCenter`.
-    pub fn center(&self) -> [i32; 3] {
-        [
-            self.min_x + (self.max_x - self.min_x + 1) / 2,
-            self.min_y + (self.max_y - self.min_y + 1) / 2,
-            self.min_z + (self.max_z - self.min_z + 1) / 2,
-        ]
     }
 }
 
@@ -588,7 +581,7 @@ impl Base {
         }
         w.set(p, 54 << 4 | chest_facing(w, p));
         let items = loot::fill(r, table, 27, count);
-        w.set_tile(p, loot::container("Chest", p, items));
+        w.set_tile(p, container("Chest", p, items));
         true
     }
 
@@ -613,7 +606,7 @@ impl Base {
         }
         w.set(p, 23 << 4 | self.meta(23, meta) as u16);
         let items = loot::fill(r, table, 9, count);
-        w.set_tile(p, loot::container("Trap", p, items));
+        w.set_tile(p, container("Trap", p, items));
         true
     }
 
@@ -682,6 +675,34 @@ fn chest_facing(w: &dyn Blocks, [x, y, z]: [i32; 3]) -> u16 {
         f = f.opposite();
     }
     f.index() as u16
+}
+
+/// The start of a tile entity's NBT: its `id`, `x`, `y` and `z`.
+pub(super) fn tile(id: &str, [x, y, z]: [i32; 3]) -> Compound {
+    vec![
+        ("id".into(), Tag::String(id.into())),
+        ("x".into(), Tag::Int(x)),
+        ("y".into(), Tag::Int(y)),
+        ("z".into(), Tag::Int(z)),
+    ]
+}
+
+/// The tile entity NBT of a container: `id` (`Chest`, `Trap`), position and `Items`.
+pub(super) fn container(id: &str, p: [i32; 3], items: Vec<Tag>) -> Compound {
+    let mut t = tile(id, p);
+    t.push(("Items".into(), Tag::List(items)));
+    t
+}
+
+/// `World.getTopSolidOrLiquidBlock`: above the top block that blocks movement and is no leaves.
+pub(super) fn top(w: &dyn Blocks, x: i32, z: i32) -> i32 {
+    (0..256)
+        .rev()
+        .find(|&y| {
+            let id = w.get([x, y, z]) >> 4;
+            crate::shape::blocks_movement(id) && !matches!(id, 18 | 161)
+        })
+        .map_or(0, |y| y + 1)
 }
 
 /// `meta` through `table` (starting at meta `base`); metas outside it stay.

@@ -4,7 +4,7 @@ use ferrocraft_protocol::nbt::Tag;
 
 use super::{
     loot::{self, e, Entry},
-    piece::{find_intersecting, BBox, Base, Facing, AIR},
+    piece::{find_intersecting, tile, BBox, Base, Facing, AIR},
     Blocks,
 };
 use crate::server::JavaRandom;
@@ -635,16 +635,9 @@ fn cave_spawner(b: &Base, w: &mut dyn Blocks, r: &mut JavaRandom, clip: &BBox, z
         return false;
     }
     w.set(p, SPAWNER);
-    w.set_tile(
-        p,
-        vec![
-            ("id".into(), Tag::String("MobSpawner".into())),
-            ("x".into(), Tag::Int(p[0])),
-            ("y".into(), Tag::Int(p[1])),
-            ("z".into(), Tag::Int(p[2])),
-            ("EntityId".into(), Tag::String("CaveSpider".into())),
-        ],
-    );
+    let mut t = tile("MobSpawner", p);
+    t.push(("EntityId".into(), Tag::String("CaveSpider".into())));
+    w.set_tile(p, t);
     true
 }
 
@@ -785,7 +778,10 @@ mod tests {
                 panic!("no Items")
             };
             let mut one = FakeWorld::default();
-            one.set_tile([0, 0, 0], loot::container("Chest", [0, 0, 0], items));
+            one.set_tile(
+                [0, 0, 0],
+                super::super::piece::container("Chest", [0, 0, 0], items),
+            );
             let d = one.tile_dump();
             carts.push(
                 d.trim_start_matches("0,0,0:")

@@ -108,6 +108,27 @@ impl Column {
                 .map(|y| i32::from(s.y) * 16 + y as i32)
         })
     }
+
+    /// `ChunkProviderFlat.provideChunk` for the default `FlatGeneratorInfo`
+    /// (`3;7,2*3,2;1;village`): bedrock, two dirt, grass, plains biome, sky light above.
+    /// shortcut: ignores `generatorOptions` and the village; parse them with Customize (#1064).
+    fn flat() -> Self {
+        let mut blocks = vec![0u16; 4096];
+        for (y, id) in [7u16, 3, 3, 2].into_iter().enumerate() {
+            blocks[y << 8..(y + 1) << 8].fill(id << 4);
+        }
+        let mut sky_light = vec![0xffu8; 2048];
+        sky_light[..4 << 7].fill(0);
+        Self {
+            sections: vec![Section {
+                y: 0,
+                blocks,
+                block_light: vec![0; 2048],
+                sky_light,
+            }],
+            biomes: vec![1; 256],
+        }
+    }
 }
 
 impl LevelInfo {
@@ -123,20 +144,20 @@ impl LevelInfo {
 }
 
 impl World {
-    /// The chunk at chunk coordinates `x`, `z`, if its region holds it.
+    /// The chunk at chunk coordinates `x`, `z`: from its region, else generated.
+    /// shortcut: only `flat` worlds generate; other types send no chunk until their
+    /// `ChunkProviderGenerate` port lands. Generated chunks are not saved (deterministic).
     pub(super) fn column(&self, x: i32, z: i32) -> io::Result<Option<Column>> {
         let name = format!("r.{}.{}.mca", x >> 5, z >> 5);
-        let Some((_, region)) = self
+        let stored = self
             .regions
             .iter()
             .find(|(p, _)| p.file_name().is_some_and(|n| n == name.as_str()))
-        else {
-            return Ok(None);
-        };
-        region
-            .chunk((x & 31) as usize, (z & 31) as usize)
+            .and_then(|(_, region)| region.chunk((x & 31) as usize, (z & 31) as usize))
             .map(|c| Column::parse(&c.nbt))
-            .transpose()
+            .transpose()?;
+        let flat = matches!(self.info.get("generatorName"), Some(Tag::String(s)) if s == "flat");
+        Ok(stored.or_else(|| flat.then(Column::flat)))
     }
 
     pub(super) fn top_block(&self, x: i32, z: i32) -> Option<i32> {
@@ -202,5 +223,14 @@ mod tests {
         assert_eq!(chunk.block(1, 2, 3), 0);
         assert_eq!(column.top_block(0, 0), Some(79));
         assert_eq!(column.top_block(5, 5), None);
+    }
+
+    #[test]
+    fn flat_column_is_bedrock_dirt_grass() {
+        let (mask, data) = Column::flat().packet_data();
+        let (chunk, _) = Chunk::decode(0, 0, mask, &data, true, true).unwrap();
+        let ids: Vec<u16> = (0..5).map(|y| chunk.block(7, y, 9) >> 4).collect();
+        assert_eq!(ids, [7, 3, 3, 2, 0]);
+        assert_eq!(Column::flat().top_block(15, 15), Some(3));
     }
 }

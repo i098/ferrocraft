@@ -3,8 +3,8 @@
 //!
 //! `Server::start` loads `level.dat` and every region of an existing world on a new thread, ticks
 //! it at 20 TPS and saves it on pause and on `Server::stop`. `Server::connect` adds a client through
-//! an in-process channel (see [`players`]). Chunks stay as region NBT bytes: no world generation,
-//! block ticks or entities yet.
+//! an in-process channel (see [`players`]). Chunks stay as region NBT bytes; a `flat` world
+//! generates its missing chunks. No other world generation, block ticks or entities yet.
 
 mod column;
 mod lan;

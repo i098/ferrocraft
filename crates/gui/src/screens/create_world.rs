@@ -2,8 +2,8 @@
 
 use super::achievements::java_hash;
 use super::{
-    centered, default_background, draw_buttons, key, press, release_all, text, wrap, Button,
-    Canvas, Ctx, Mods, Nav, Screen, TextField, GRAY_LABEL, WHITE,
+    centered, connecting::Connecting, default_background, draw_buttons, key, press, release_all,
+    text, wrap, Button, Canvas, Ctx, Mods, Nav, Screen, TextField, GRAY_LABEL, WHITE,
 };
 use ferrocraft_net_client::{create_world, world_exists, NewWorld};
 use std::hash::{BuildHasher, Hasher};
@@ -203,9 +203,8 @@ impl CreateWorld {
         None
     }
 
-    /// `actionPerformed` for Create New World.
-    /// shortcut: writes only `level.dat` and returns to the world list; vanilla starts the integrated
-    /// server and joins the world (#1027 steps 3 and 4).
+    /// `actionPerformed` for Create New World: write `level.dat`, then
+    /// `Minecraft.launchIntegratedServer` joins the new world.
     fn create(&mut self, ctx: &mut Ctx) -> Option<Nav> {
         let saves = ctx.game_dir.join("saves");
         self.update_folder(&saves);
@@ -223,8 +222,12 @@ impl CreateWorld {
         };
         if let Err(e) = create_world(&saves, &self.folder, &world) {
             eprintln!("Couldn't create world {}: {e}", self.folder);
+            return self.parent.take().map(Nav::Open);
         }
-        self.parent.take().map(Nav::Open)
+        let folder = self.folder.clone();
+        self.parent
+            .take()
+            .map(|p| Nav::Open(Box::new(Connecting::world(p, folder))))
     }
 }
 

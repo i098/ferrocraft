@@ -1,3 +1,12 @@
-//! Terrain generation for non-flat worlds, ported from vanilla 1.8.9 `ChunkProviderGenerate`.
+//! World generation for non-flat worlds, ported from vanilla 1.8.9.
 
 pub mod carver;
+pub mod layer;
+
+/// `WorldType` of a generated world. `Amplified` changes only the terrain heights, not the biomes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorldType {
+    Default,
+    LargeBiomes,
+    Amplified,
+}

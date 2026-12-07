@@ -74,6 +74,11 @@ impl JavaRandom {
         }
     }
 
+    /// `nextLong`.
+    fn next_long(&mut self) -> i64 {
+        (i64::from(self.next(32)) << 32).wrapping_add(i64::from(self.next(32)))
+    }
+
     /// `nextFloat`.
     fn next_float(&mut self) -> f32 {
         self.next(24) as f32 / (1 << 24) as f32

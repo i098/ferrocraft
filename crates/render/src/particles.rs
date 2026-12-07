@@ -1886,6 +1886,10 @@ fn push_footprint(
     c: [f32; 3],
     light: [f32; 2],
 ) {
+    // The quad faces up and vanilla draws it with back faces culled: from at or below its plane it is not seen.
+    if c[1] >= 0.0 {
+        return;
+    }
     let t = (p.age as f32 + partial) / FOOTPRINT_LIFE as f32;
     let alpha = (2.0 - t * t * 2.0).min(1.0) * 0.2;
     let color = [1.0, 1.0, 1.0, alpha];
@@ -2780,20 +2784,23 @@ mod tests {
         assert_eq!(ps.len(), 1);
         assert_eq!(ps.list[0].pos, [0.0, 5.0, 0.0]);
         let atlas = crate::assets::Atlas::flat();
-        let fresh = ps
-            .vertices(
+        let quads = |eye_y: f64| {
+            ps.vertices(
                 &atlas,
                 0.0,
                 0.0,
-                [0.0; 3],
+                [0.0, eye_y, 0.0],
                 ([0.0; 3], [0.0; 3]),
                 0.0,
                 |_| [1.0; 2],
             )
             .solid
-            .footprint;
+            .footprint
+        };
+        let fresh = quads(6.0);
         assert_eq!(fresh.len(), 4);
-        assert!(fresh.iter().all(|v| v.color[3] < 0.05 && v.pos[1] == 5.0));
+        assert!(fresh.iter().all(|v| v.color[3] < 0.05 && v.pos[1] == -1.0));
+        assert!(quads(4.0).is_empty(), "seen from below, the quad is culled");
         ps.tick(floor);
         assert!(ps.is_empty());
     }

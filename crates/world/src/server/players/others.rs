@@ -124,11 +124,11 @@ impl Player {
 }
 
 /// `MathHelper.floor_double(x * 32.0)`.
-fn fixed(pos: [f64; 3]) -> [i32; 3] {
+pub(in crate::server) fn fixed(pos: [f64; 3]) -> [i32; 3] {
     pos.map(|v| (v * 32.0).floor() as i32)
 }
 
 /// `(byte)(int)(angle * 256.0F / 360.0F)`.
-fn angle(a: f32) -> i8 {
+pub(in crate::server) fn angle(a: f32) -> i8 {
     (a * 256.0 / 360.0) as i32 as i8
 }

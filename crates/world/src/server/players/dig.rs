@@ -1,5 +1,6 @@
 //! `NetHandlerPlayServer.processPlayerDigging` and `ItemInWorldManager`: a player breaks a block
-//! of the stored world, and every client that has its chunk gets the change (`S23`).
+//! of the stored world, a survival break drops its item, and every client that has the chunk gets
+//! the change (`S23`) and the item.
 
 use std::io;
 
@@ -37,14 +38,19 @@ impl Player {
         let dist = (px - (f64::from(x) + 0.5)).powi(2)
             + (py - (f64::from(y) + 0.5) + 1.5).powi(2)
             + (pz - (f64::from(z) + 0.5)).powi(2);
+        let state = world.block_state([x, y, z])?;
         if dist > REACH_SQ
             || !(0..256).contains(&y)
-            || !breaks(self.game_type, d.status, world.block_id([x, y, z])?)
+            || !breaks(self.game_type, d.status, state >> 4)
         {
             return Ok(());
         }
         world.set_air([x, y, z])?;
         world.broken.push([x, y, z]);
+        // `ItemInWorldManager.tryHarvestBlock`: only survival harvests.
+        if self.game_type == 0 {
+            world.drop_block(state, [x, y, z]);
+        }
         Ok(())
     }
 

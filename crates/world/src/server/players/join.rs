@@ -114,8 +114,7 @@ fn join_game(
         gamemode,
         dimension: 0,
         difficulty,
-        // `IntegratedServer` allows 8 players.
-        max_players: 8,
+        max_players: super::MAX_PLAYERS,
         level_type,
         reduced_debug_info: info.game_rule("reducedDebugInfo") == Some("true"),
     };

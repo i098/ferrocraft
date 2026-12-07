@@ -15,7 +15,7 @@ use ferrocraft_protocol::{
     handshake, login,
     nbt::{Compound, Nbt, Tag},
     play::serverbound as sb,
-    Error, PacketSet, Reader, Wire,
+    status, Error, PacketSet, Reader, Wire,
 };
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 
@@ -34,8 +34,12 @@ pub struct LocalChannel {
     pub from_server: Receiver<Vec<u8>>,
 }
 
+/// `IntegratedServer` allows 8 players.
+pub(super) const MAX_PLAYERS: u8 = 8;
+
 enum State {
     Handshake,
+    Status,
     Login,
     Play,
 }
@@ -55,6 +59,8 @@ pub(super) struct Player {
     uuid: u128,
     /// `None` for the host; for a LAN guest, the game type that `shareToLAN` chose.
     guest: Option<i32>,
+    /// The LAN MOTD that a status request gets.
+    motd: String,
     game_type: i32,
     pos: [f64; 3],
     /// Yaw and pitch.
@@ -79,6 +85,7 @@ impl Player {
             name: String::new(),
             uuid: 0,
             guest: None,
+            motd: String::new(),
             game_type: 0,
             pos: [0.0; 3],
             look: (0.0, 0.0),
@@ -94,15 +101,18 @@ impl Player {
         rx: Receiver<Vec<u8>>,
         view: i32,
         game_type: i32,
+        motd: String,
     ) -> Self {
         Self {
             guest: Some(game_type),
+            motd,
             ..Self::new(tx, rx, view)
         }
     }
 
     /// Reads what the client sent, then sends what changed. `Err` ends the connection.
-    pub(super) fn tick(&mut self, world: &World) -> io::Result<()> {
+    /// `online` is the count of players in the game, for a status request.
+    pub(super) fn tick(&mut self, world: &World, online: usize) -> io::Result<()> {
         loop {
             match self.rx.try_recv() {
                 Ok(m) if m.is_empty() => return Err(io::ErrorKind::ConnectionAborted.into()),
@@ -114,7 +124,7 @@ impl Player {
             }
         }
         while let Some(frame) = self.decoder.next_frame().map_err(to_io)? {
-            self.handle(&frame, world)?;
+            self.handle(&frame, world, online)?;
         }
         if matches!(self.state, State::Play) {
             self.send_chunks(world)?;
@@ -126,16 +136,18 @@ impl Player {
         Ok(())
     }
 
-    fn handle(&mut self, frame: &[u8], world: &World) -> io::Result<()> {
+    fn handle(&mut self, frame: &[u8], world: &World, online: usize) -> io::Result<()> {
         match self.state {
             State::Handshake => {
                 let handshake::Serverbound::Handshake(h) =
                     handshake::Serverbound::decode(frame).map_err(to_io)?;
-                if h.next_state.0 != 2 {
-                    return Err(bad(format!("handshake state {}", h.next_state.0)));
-                }
-                self.state = State::Login;
+                self.state = match h.next_state.0 {
+                    1 => State::Status,
+                    2 => State::Login,
+                    n => return Err(bad(format!("handshake state {n}"))),
+                };
             }
+            State::Status => self.handle_status(frame, online)?,
             State::Login => match login::serverbound::Packet::decode(frame).map_err(to_io)? {
                 login::serverbound::Packet::LoginStart(l) => self.join(&l.name, world)?,
                 login::serverbound::Packet::EncryptionResponse(_) => {
@@ -145,6 +157,29 @@ impl Player {
             State::Play => self.handle_play(frame)?,
         }
         Ok(())
+    }
+
+    /// `NetHandlerStatusServer`: one response, then the pong closes the connection.
+    fn handle_status(&mut self, frame: &[u8], online: usize) -> io::Result<()> {
+        match status::serverbound::Packet::decode(frame).map_err(to_io)? {
+            status::serverbound::Packet::Request(_) => {
+                let json = serde_json::json!({
+                    "description": self.motd,
+                    "players": {"max": MAX_PLAYERS, "online": online},
+                    "version": {"name": "1.8.9", "protocol": 47},
+                })
+                .to_string();
+                self.send(&status::clientbound::Packet::Response(
+                    status::clientbound::Response { json },
+                ))
+            }
+            status::serverbound::Packet::Ping(p) => {
+                self.send(&status::clientbound::Packet::Pong(
+                    status::clientbound::Pong { time: p.time },
+                ))?;
+                Err(bad("Status request has been handled.".into()))
+            }
+        }
     }
 
     fn handle_play(&mut self, frame: &[u8]) -> io::Result<()> {

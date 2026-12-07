@@ -5058,6 +5058,7 @@ dependencies = [
  "flate2",
  "md5",
  "oracle",
+ "serde_json",
 ]
 
 [[package]]

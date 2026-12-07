@@ -24,7 +24,7 @@ const WATER_BUCKET: i16 = 326;
 const LAVA_BUCKET: i16 = 327;
 
 /// A list click: selects the row it hits, as `GuiSlot.handleMouseInput` calls `elementClicked`.
-fn list_click(list: &mut ScrollList, x: i32, y: i32, rows: usize) -> Option<usize> {
+pub(super) fn list_click(list: &mut ScrollList, x: i32, y: i32, rows: usize) -> Option<usize> {
     list.press(x, y, rows);
     if y < list.top || y > list.bottom {
         return None;
@@ -33,7 +33,7 @@ fn list_click(list: &mut ScrollList, x: i32, y: i32, rows: usize) -> Option<usiz
 }
 
 /// Rows of a list with their selection box, between its dirt bands.
-fn draw_list(
+pub(super) fn draw_list(
     list: &mut ScrollList,
     c: &mut dyn Canvas,
     rows: usize,

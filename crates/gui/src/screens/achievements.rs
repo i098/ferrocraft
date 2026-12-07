@@ -8,8 +8,8 @@ use render::JavaRandom;
 use world::inventory::ItemStack;
 
 use super::{
-    centered, default_background, draw_buttons, key, key_name, press, release_all, wrap, Button,
-    Canvas, Ctx, Effect, Metrics, Mods, Nav, Screen, Settings, Texts, WHITE,
+    centered, default_background, draw_buttons, hline, key, key_name, press, release_all, vline,
+    wrap, Button, Canvas, Ctx, Effect, Metrics, Mods, Nav, Screen, Settings, Texts, WHITE,
 };
 
 /// One `Achievement`: its place in the tree, parent, frame style and item icon.
@@ -220,16 +220,6 @@ fn stone_texture(n: i32, rand: &mut JavaRandom) -> &'static str {
 fn sheet(c: &mut dyn Canvas, x: i32, y: i32, (u, v): (i32, i32), (w, h): (i32, i32), tint: u32) {
     let uv = [u, v, u + w, v + h].map(|n| n as f32 / 256.0);
     c.blit(BACKGROUND, x as f32, y as f32, w as f32, h as f32, uv, tint);
-}
-
-/// `Gui.drawHorizontalLine`.
-fn hline(c: &mut dyn Canvas, x0: i32, x1: i32, y: i32, argb: u32) {
-    c.fill(x0.min(x1), y, x0.max(x1) + 1, y + 1, argb);
-}
-
-/// `Gui.drawVerticalLine`.
-fn vline(c: &mut dyn Canvas, x: i32, y0: i32, y1: i32, argb: u32) {
-    c.fill(x, y0.min(y1) + 1, x + 1, y0.max(y1), argb);
 }
 
 /// The tile area as a clip rectangle. Vanilla draws the tiles with `GL_GEQUAL` over the menu

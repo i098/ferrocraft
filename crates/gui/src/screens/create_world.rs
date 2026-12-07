@@ -1,6 +1,7 @@
 //! `GuiCreateWorld`.
 
 use super::achievements::java_hash;
+use super::customize_world::CustomizeWorld;
 use super::flat_world::CreateFlatWorld;
 use super::{
     centered, connecting::Connecting, default_background, draw_buttons, key, press, release_all,
@@ -191,15 +192,26 @@ impl CreateWorld {
         for (id, v) in vis {
             self.button(id).visible = v;
         }
-        // shortcut: GuiCustomizeWorldScreen is not built, so Customize stays disabled for the
-        // Customized type; vanilla enables it there too.
-        self.button(CUSTOMIZE).enabled = t != CUSTOMIZED;
+        self.button(CUSTOMIZE).enabled = true;
         self.update_labels(ctx);
     }
 
     /// `calcSaveDirName`.
     fn update_folder(&mut self, saves: &Path) {
         self.folder = folder_name(&self.name.text, |f| world_exists(saves, f));
+    }
+
+    /// `actionPerformed` id 8: Superflat opens `GuiCreateFlatWorld`, Customized opens
+    /// `GuiCustomizeWorldScreen`; both edit the generator options.
+    fn customize(&self) -> Nav {
+        let options = self.options.clone();
+        if self.world_type == CUSTOMIZED {
+            Nav::Child(Box::new(move |p| Box::new(CustomizeWorld::new(p, options))))
+        } else {
+            Nav::Child(Box::new(move |p| {
+                Box::new(CreateFlatWorld::new(p, options))
+            }))
+        }
     }
 
     fn act(&mut self, id: i32, ctx: &mut Ctx) -> Option<Nav> {
@@ -226,12 +238,7 @@ impl CreateWorld {
                 self.options.borrow_mut().clear();
                 self.show_more(self.more, ctx);
             }
-            CUSTOMIZE => {
-                let options = self.options.clone();
-                return Some(Nav::Child(Box::new(move |p| {
-                    Box::new(CreateFlatWorld::new(p, options))
-                })));
-            }
+            CUSTOMIZE => return Some(self.customize()),
             CHEATS => {
                 self.cheats_set = true;
                 self.cheats = !self.cheats;

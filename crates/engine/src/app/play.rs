@@ -347,6 +347,15 @@ impl App {
         let m = metrics!(self);
         let q = self.ui.tick(&m);
         self.run_effects(q);
+        // `Minecraft.isGamePaused`: singleplayer with a pausing screen open stops the world on
+        // both sides (`runTick` and `IntegratedServer.tick`, which waits for the play handler).
+        let paused = self.ui.in_world && self.ui.pauses();
+        if let Some(s) = &self.integrated {
+            s.set_paused(paused);
+            if paused {
+                return;
+            }
+        }
         let m = metrics!(self);
         let reqs = self.container.as_mut().map(|c| {
             let reqs = c.tick(&self.game.inv, &m);
@@ -1479,7 +1488,9 @@ impl App {
     fn open_pause(&mut self) {
         if !self.ui.is_open() && self.container.is_none() {
             let m = metrics!(self);
-            let q = self.ui.open(&m, boxed(Pause::default()));
+            let q = self
+                .ui
+                .open(&m, boxed(Pause::new(self.integrated.is_some())));
             self.run_effects(q);
         }
     }

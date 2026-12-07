@@ -63,7 +63,7 @@ impl Player {
             }
         }
         let (pos, look) = start_position(world, player, spawn);
-        self.pos = pos;
+        (self.pos, self.look) = (pos, look);
         self.send_chunks(world)?;
         let [x, y, z] = self.pos;
         self.send(&cb::Packet::from(cb::PlayerPositionAndLook {
@@ -127,7 +127,7 @@ fn start_position(
         })
         .unwrap_or((0.0, 0.0));
     // shortcut: a player without `Data.Player` stands on the top block of the spawn column;
-    // vanilla adds the spawn fuzz and reads `playerdata`, port that with player saving (step 5).
+    // vanilla adds the spawn fuzz and reads `playerdata`, port that when the server runs players.
     let pos = pos.unwrap_or_else(|| {
         let top = world.top_block(spawn[0], spawn[2]).unwrap_or(spawn[1] - 1);
         [

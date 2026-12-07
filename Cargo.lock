@@ -963,6 +963,7 @@ name = "ferrocraft-net-client"
 version = "0.1.0"
 dependencies = [
  "ferrocraft-protocol",
+ "flate2",
  "hickory-resolver",
  "rand_core",
  "rsa",

@@ -10,6 +10,7 @@ description = "Minecraft 1.8.9 client session: offline and online login, play-st
 ferrocraft-protocol = { path = "../protocol" }
 world = { path = "../world" }
 serde_json = "1"
+flate2 = "1"
 sha1 = "0.10"
 rsa = "0.9"
 rand_core = { version = "0.6", features = ["getrandom"] }

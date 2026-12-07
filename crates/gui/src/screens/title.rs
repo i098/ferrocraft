@@ -2,7 +2,7 @@
 
 use super::{
     blit256, centered, draw_buttons, press, release_all, text, Button, Canvas, Ctx, Effect, Mods,
-    Multiplayer, Nav, Options, Screen,
+    Multiplayer, Nav, Options, Screen, SelectWorld,
 };
 
 const LOGO: &str = "textures/gui/title/minecraft.png";
@@ -60,11 +60,8 @@ impl Screen for Title {
                 ..Button::new(LANGUAGE, w / 2 - 124, j + 72 + 12, 20, 20, "")
             },
         ];
-        // The client has no integrated server, Realms or language screen.
-        for x in b
-            .iter_mut()
-            .filter(|x| matches!(x.id, SINGLEPLAYER | REALMS | LANGUAGE))
-        {
+        // The client has no Realms or language screen.
+        for x in b.iter_mut().filter(|x| matches!(x.id, REALMS | LANGUAGE)) {
             x.enabled = false;
         }
         self.buttons = std::mem::take(&mut b);
@@ -113,6 +110,7 @@ impl Screen for Title {
     fn click(&mut self, x: i32, y: i32, mb: i32, ctx: &mut Ctx) -> Option<Nav> {
         match press(&mut self.buttons, x, y, mb, ctx)? {
             OPTIONS => Some(Nav::Child(Box::new(|me| Box::new(Options::new(me))))),
+            SINGLEPLAYER => Some(Nav::Child(Box::new(|me| Box::new(SelectWorld::new(me))))),
             MULTIPLAYER => Some(Nav::Child(Box::new(|me| Box::new(Multiplayer::new(me))))),
             QUIT => {
                 ctx.effects.push(Effect::Quit);

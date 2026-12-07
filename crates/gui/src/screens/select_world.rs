@@ -66,13 +66,12 @@ impl SelectWorld {
     }
 
     /// `List.elementClicked`: a selection enables the buttons that act on one world.
-    /// shortcut: Re-Create is not built, so it stays disabled; vanilla enables it here too.
     fn update_buttons(&mut self) {
         let one = self.selected.is_some();
         for b in &mut self.buttons {
             b.enabled = match b.id {
                 CANCEL | CREATE => true,
-                SELECT | RENAME | DELETE => one,
+                SELECT | RENAME | DELETE | RECREATE => one,
                 _ => false,
             };
         }
@@ -93,6 +92,13 @@ impl SelectWorld {
                 let s = sel?.clone();
                 Some(Nav::Child(Box::new(move |p| {
                     Box::new(RenameWorld::new(p, s.folder, s.name))
+                })))
+            }
+            RECREATE => {
+                let s = sel?.clone();
+                let name = ctx.texts.fmt("selectWorld.newWorld.copyOf", &[&s.name]);
+                Some(Nav::Child(Box::new(move |p| {
+                    Box::new(CreateWorld::recreate(p, &s, name))
                 })))
             }
             DELETE => {

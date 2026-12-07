@@ -261,6 +261,10 @@ pub struct WorldSave {
     pub cheats: bool,
     /// `version` 19132 (McRegion): vanilla must convert the world before it opens it.
     pub needs_conversion: bool,
+    /// `RandomSeed`, `generatorName` and `MapFeatures`, for Re-Create.
+    pub seed: i64,
+    pub generator: String,
+    pub structures: bool,
 }
 
 /// `AnvilSaveConverter.getSaveList`, sorted as `SaveFormatComparator` sorts: newest first, then by folder.
@@ -446,6 +450,15 @@ fn world_save(folder: String, data: &[(String, Tag)]) -> Option<WorldSave> {
         // `WorldInfo`: with no `allowCommands` tag, creative worlds allow cheats.
         cheats: flag("allowCommands").unwrap_or(game_mode == 1),
         needs_conversion: version != 19133,
+        seed: match get("RandomSeed") {
+            Some(Tag::Long(v)) => *v,
+            _ => 0,
+        },
+        generator: match get("generatorName") {
+            Some(Tag::String(s)) => s.clone(),
+            _ => String::new(),
+        },
+        structures: flag("MapFeatures").unwrap_or(false),
         folder,
     })
 }

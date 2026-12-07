@@ -9,6 +9,7 @@
 
 mod column;
 mod entities;
+pub mod gen;
 mod lan;
 mod players;
 
@@ -71,6 +72,11 @@ impl JavaRandom {
                 return val;
             }
         }
+    }
+
+    /// `nextLong`.
+    fn next_long(&mut self) -> i64 {
+        (i64::from(self.next(32)) << 32).wrapping_add(i64::from(self.next(32)))
     }
 
     /// `nextFloat`.

@@ -17,7 +17,7 @@ mod tile;
 use ferrocraft_protocol::codec::{Bytes, Position, VarInt};
 use ferrocraft_protocol::play::serverbound as sb;
 use ferrocraft_protocol::{handshake, login, PROTOCOL_VERSION};
-use link::{Reader, Writer};
+use link::{ChannelRead, ChannelWrite, Reader, Writer};
 use std::io;
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -338,11 +338,18 @@ pub enum NetEvent {
     Disconnect(String),
 }
 
+/// The transport under a [`Session`], closed when the session drops.
+enum Conn {
+    Tcp(TcpStream),
+    /// `NetworkManager.provideLocalClient`: an in-process channel to the integrated server.
+    Local(Sender<Vec<u8>>),
+}
+
 pub struct Session {
     events: Receiver<NetEvent>,
     tx: Sender<NetEvent>,
     writer: Arc<Mutex<Writer>>,
-    stream: TcpStream,
+    conn: Conn,
     /// The login ran the online-mode encryption handshake (`getIsencrypted`).
     pub encrypted: bool,
     /// The `MC|Brand` value for [`Session::send_brand`].
@@ -385,7 +392,31 @@ impl Session {
         let writer = Arc::new(Mutex::new(Writer::new(stream.try_clone()?)));
         let encrypted = login(&mut reader, &writer, &host, port, username, auth)?;
         stream.set_read_timeout(None)?;
+        Self::start(reader, writer, Conn::Tcp(stream), encrypted, brand)
+    }
 
+    /// Like [`Session::connect_with_brand`] through a local channel of the integrated server
+    /// (`Minecraft.launchIntegratedServer`): the same offline login and play packets.
+    pub fn connect_local(
+        channel: world::server::LocalChannel,
+        username: &str,
+        brand: &str,
+    ) -> io::Result<Session> {
+        let close = channel.to_server.clone();
+        let mut reader = Reader::new(ChannelRead::new(channel.from_server));
+        let writer = Arc::new(Mutex::new(Writer::new(ChannelWrite(channel.to_server))));
+        // `NetworkManager.provideLocalClient` connects to the address `local:E:<hash>`, port 0.
+        login(&mut reader, &writer, "local", 0, username, None)?;
+        Self::start(reader, writer, Conn::Local(close), false, brand)
+    }
+
+    fn start(
+        reader: Reader,
+        writer: Arc<Mutex<Writer>>,
+        conn: Conn,
+        encrypted: bool,
+        brand: &str,
+    ) -> io::Result<Session> {
         let (tx, events) = mpsc::channel();
         let thread_writer = Arc::clone(&writer);
         let reader_tx = tx.clone();
@@ -396,7 +427,7 @@ impl Session {
             events,
             tx,
             writer,
-            stream,
+            conn,
             encrypted,
             brand: brand.to_owned(),
         })
@@ -516,7 +547,16 @@ fn truncate_chat(message: &str) -> String {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = self.stream.shutdown(Shutdown::Both);
+        match &self.conn {
+            Conn::Tcp(s) => {
+                let _ = s.shutdown(Shutdown::Both);
+            }
+            // The empty message closes the channel; the server then drops its end, which ends the
+            // reader thread.
+            Conn::Local(tx) => {
+                let _ = tx.send(Vec::new());
+            }
+        }
     }
 }
 

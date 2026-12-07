@@ -7,9 +7,8 @@ use super::{
 
 pub struct Connecting {
     pub parent: Option<Box<dyn Screen>>,
-    host: String,
-    port: u16,
-    started: bool,
+    /// The login to start once: a server address, or a world for the integrated server.
+    start: Option<Effect>,
     buttons: Vec<Button>,
 }
 
@@ -17,9 +16,16 @@ impl Connecting {
     pub fn new(parent: Box<dyn Screen>, host: String, port: u16) -> Connecting {
         Connecting {
             parent: Some(parent),
-            host,
-            port,
-            started: false,
+            start: Some(Effect::Connect { host, port }),
+            buttons: Vec::new(),
+        }
+    }
+
+    /// `Minecraft.launchIntegratedServer` for the world in `saves/<folder>`.
+    pub fn world(parent: Box<dyn Screen>, folder: String) -> Connecting {
+        Connecting {
+            parent: Some(parent),
+            start: Some(Effect::PlayWorld { folder }),
             buttons: Vec::new(),
         }
     }
@@ -27,13 +33,7 @@ impl Connecting {
 
 impl Screen for Connecting {
     fn init(&mut self, ctx: &mut Ctx) {
-        if !self.started {
-            self.started = true;
-            ctx.effects.push(Effect::Connect {
-                host: self.host.clone(),
-                port: self.port,
-            });
-        }
+        ctx.effects.extend(self.start.take());
         self.buttons = vec![Button::wide(
             0,
             ctx.width / 2 - 100,

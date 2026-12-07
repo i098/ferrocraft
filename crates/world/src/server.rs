@@ -2,8 +2,13 @@
 //! world-info part of `WorldServer.tick` (total time, day time, weather timers).
 //!
 //! `Server::start` loads `level.dat` and every region of an existing world on a new thread, ticks
-//! it at 20 TPS and saves it when `Server::stop` is called. Chunks stay as region NBT bytes: no
-//! world generation, block ticks, entities or players yet.
+//! it at 20 TPS and saves it when `Server::stop` is called. `Server::connect` adds a client through
+//! an in-process channel (see [`net`]). Chunks stay as region NBT bytes: no world generation,
+//! block ticks or entities yet.
+
+mod net;
+
+pub use net::LocalChannel;
 
 use std::{
     fs,
@@ -24,6 +29,7 @@ use ferrocraft_protocol::{
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 
 use crate::region::Region;
+use net::Player;
 
 /// `MinecraftServer.run` ticks once per 50 ms.
 const TICK_MS: u64 = 50;
@@ -282,6 +288,7 @@ impl Stats {
 pub struct Server {
     running: Arc<AtomicBool>,
     thread: thread::JoinHandle<io::Result<Stats>>,
+    joins: mpsc::Sender<Player>,
 }
 
 impl Server {
@@ -291,6 +298,7 @@ impl Server {
         let dir = dir.into();
         let running = Arc::new(AtomicBool::new(true));
         let (loaded, wait) = mpsc::channel();
+        let (joins, joined) = mpsc::channel();
         let flag = Arc::clone(&running);
         let thread = thread::Builder::new()
             .name("Server thread".into())
@@ -306,13 +314,31 @@ impl Server {
                         return Err(io::Error::other("world load failed"));
                     }
                 };
-                run(&mut world, &flag)
+                run(&mut world, &flag, &joined)
             })?;
         match wait.recv() {
-            Ok(Ok(())) => Ok(Self { running, thread }),
+            Ok(Ok(())) => Ok(Self {
+                running,
+                thread,
+                joins,
+            }),
             Ok(Err(e)) => Err(e),
             Err(_) => Err(io::Error::other("server thread ended during load")),
         }
+    }
+
+    /// `NetworkManager.provideLocalClient`: a new client connection, logged in and sent the
+    /// chunks within `view` chunks of the player on the next ticks.
+    pub fn connect(&self, view: i32) -> io::Result<LocalChannel> {
+        let (to_server, from_client) = mpsc::channel();
+        let (to_client, from_server) = mpsc::channel();
+        self.joins
+            .send(Player::new(to_client, from_client, view))
+            .map_err(|_| io::Error::other("server thread ended"))?;
+        Ok(LocalChannel {
+            to_server,
+            from_server,
+        })
     }
 
     /// Stops the loop after the current tick, saves the world and returns the stats.
@@ -325,12 +351,17 @@ impl Server {
 }
 
 /// `MinecraftServer.run`: catch up in 50 ms steps, sleep the rest of the step.
-fn run(world: &mut World, running: &AtomicBool) -> io::Result<Stats> {
+fn run(
+    world: &mut World,
+    running: &AtomicBool,
+    joins: &mpsc::Receiver<Player>,
+) -> io::Result<Stats> {
     let start = Instant::now();
     let start_time = world.day_time;
     let (mut ticks, mut max_tick) = (0u64, Duration::ZERO);
     let mut last = Instant::now();
     let mut behind = 0u64;
+    let mut players: Vec<Player> = Vec::new();
     while running.load(Ordering::Acquire) {
         let now = Instant::now();
         behind += (now.duration_since(last).as_millis() as u64).min(MAX_BEHIND_MS);
@@ -339,6 +370,9 @@ fn run(world: &mut World, running: &AtomicBool) -> io::Result<Stats> {
             behind -= TICK_MS;
             let t = Instant::now();
             world.tick();
+            players.extend(joins.try_iter());
+            // `NetworkSystem.networkTick`: a failed connection drops only that player.
+            players.retain_mut(|p| p.tick(world).is_ok());
             ticks += 1;
             max_tick = max_tick.max(t.elapsed());
         }

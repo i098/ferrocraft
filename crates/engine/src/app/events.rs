@@ -57,7 +57,11 @@ impl App {
         match effect {
             UiEffect::Sound(name) => self.play_ui_sound(name),
             UiEffect::Connect { host, port } => self.connect(&host, port),
-            UiEffect::CancelConnect => self.link = Link::Offline,
+            UiEffect::PlayWorld { folder } => self.play_world(&folder),
+            UiEffect::CancelConnect => {
+                self.link = Link::Offline;
+                self.stop_integrated();
+            }
             UiEffect::Disconnect => self.leave_world(),
             UiEffect::Respawn => self.respawn(),
             UiEffect::RequestStats => {
@@ -135,31 +139,68 @@ impl App {
         }
     }
 
-    fn connect(&mut self, host: &str, port: u16) {
+    /// A new `Game` and empty maps before a login.
+    fn reset_for_login(&mut self) {
+        self.stop_integrated();
         self.game = Game::new();
         self.ui.stats.clear();
         self.ui.stats_seen = false;
         if let Some(r) = &mut self.renderer {
             r.clear_maps();
         }
+    }
+
+    fn brand(&self) -> String {
+        self.mods
+            .as_ref()
+            .and_then(|m| m.client_brand())
+            .unwrap_or_else(|| "vanilla".into())
+    }
+
+    fn connect(&mut self, host: &str, port: u16) {
+        self.reset_for_login();
         let addr = if host.contains(':') {
             format!("[{host}]:{port}")
         } else {
             format!("{host}:{port}")
         };
-        let brand = self
-            .mods
-            .as_ref()
-            .and_then(|m| m.client_brand())
-            .unwrap_or_else(|| "vanilla".into());
         self.server.clone_from(&addr);
         self.pack_mode = self.saved_pack_mode();
         self.link = Link::connect(
             addr,
             self.args.username.clone(),
             self.args.auth.clone(),
-            brand,
+            self.brand(),
         );
+    }
+
+    /// `Minecraft.launchIntegratedServer`: load the world on the server thread, then log in
+    /// through a local channel with the render distance as the server's view distance.
+    fn play_world(&mut self, folder: &str) {
+        self.reset_for_login();
+        let dir = self.args.game_dir.join("saves").join(folder);
+        let view = self.ui.settings.render_distance;
+        let started = world::server::Server::start(dir).and_then(|s| Ok((s.connect(view)?, s)));
+        match started {
+            Ok((local, server)) => {
+                self.integrated = Some(server);
+                self.server.clear();
+                self.pack_mode = None;
+                self.link = Link::connect_local(local, self.args.username.clone(), self.brand());
+            }
+            Err(e) => {
+                let m = metrics!(self);
+                let q = self.ui.connect_failed(&m, &e.to_string());
+                self.run_effects(q);
+            }
+        }
+    }
+
+    /// `IntegratedServer.initiateShutdown`: stop the loop and save the world.
+    fn stop_integrated(&mut self) {
+        if let Some(Err(e)) = self.integrated.take().map(|s| s.stop()) {
+            crate::log::line(&format!("Couldn't save the world: {e}"));
+        }
     }
 
     /// `Minecraft.refreshResources` after a resource pack change: a new renderer and sound system over the new
@@ -199,6 +240,7 @@ impl App {
     fn leave_world(&mut self) {
         self.mod_leave_world();
         self.link = Link::Offline;
+        self.stop_integrated();
         self.game = Game::new();
         self.hud = gui::Hud::default();
         self.container = None;

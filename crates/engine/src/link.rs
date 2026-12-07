@@ -28,6 +28,19 @@ impl Link {
         Link::Connecting(rx)
     }
 
+    /// Log in through a local channel of the integrated server, like [`Link::connect`].
+    pub fn connect_local(
+        local: world::server::LocalChannel,
+        username: String,
+        brand: String,
+    ) -> Link {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(Session::connect_local(local, &username, &brand));
+        });
+        Link::Connecting(rx)
+    }
+
     /// Moves a finished login to `Live`. Returns the login error, once.
     pub fn poll_login(&mut self) -> Option<io::Error> {
         let Link::Connecting(rx) = self else {

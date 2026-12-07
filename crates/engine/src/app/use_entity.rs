@@ -27,6 +27,8 @@ impl App {
         let consumed = gamemode != 3
             && (world::interact::client_interact(e, held_id, sneaking, rider)
                 || world::interact::client_item_interact(e, held.as_ref(), self.game.entity_id));
+        let love =
+            gamemode != 3 && world::interact::falls_in_love(e, held.as_ref(), self.game.entity_id);
         let r = self.session_send(|s| s.interact_entity_at(id, at));
         self.send_result(r);
         if handled {
@@ -34,6 +36,9 @@ impl App {
         }
         let r = self.session_send(|s| s.interact_entity(id));
         self.send_result(r);
+        if love {
+            self.game.entities.set_in_love(id);
+        }
         consumed
     }
 }

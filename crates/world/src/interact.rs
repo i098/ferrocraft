@@ -75,8 +75,8 @@ pub fn client_interact(e: &Entity, held: Option<i16>, sneaking: bool, rider: Rid
 /// the player holds), then `PlayerEntity.interact`'s `ItemStack.interact` (name tag, saddle, dye), then
 /// `PassiveEntity.interactMob` (spawn egg) and `AnimalEntity.interactMob` (breeding food).
 ///
-/// shortcut: wolves and ocelots (owner and tame state decide) and the breed timer (`inLoveTimer`, not
-/// synced) are not modelled; upgrade when those are tracked.
+/// shortcut: wolves and ocelots (owner and tame state decide) are not modelled; upgrade when those are
+/// tracked.
 pub fn client_item_interact(e: &Entity, held: Option<&ItemStack>, own_id: i32) -> bool {
     let Kind::Mob(mob) = e.kind else {
         return false;
@@ -131,6 +131,18 @@ fn breeds_on(e: &Entity, mob: u8, item: i16) -> bool {
     };
     let age = e.meta.age.map_or(0, |a| a as i8);
     food.contains(&item) && age <= 0
+}
+
+/// `AnimalEntity.interactMob` takes the food and calls `setInLove`: an adult (`getGrowingAge() == 0`) not in
+/// love yet, clicked by a player who does not hold its leash.
+pub fn falls_in_love(e: &Entity, held: Option<&ItemStack>, own_id: i32) -> bool {
+    let (Kind::Mob(mob), Some(item)) = (e.kind, held) else {
+        return false;
+    };
+    e.leash != Some(own_id)
+        && e.in_love <= 0
+        && e.meta.age.is_none_or(|a| a as i8 == 0)
+        && breeds_on(e, mob, item.id)
 }
 
 fn villager(e: &Entity, held: Option<i16>) -> bool {

@@ -281,6 +281,8 @@ pub struct Entity {
     removed: bool,
     /// Sheep: ticks left of the grass-eating animation (`sheepTimer`, 40 at status 10).
     pub sheep_timer: i32,
+    /// Animals: `EntityAnimal.inLove`, set to 600 by a breeding food click on the client.
+    pub(crate) in_love: i32,
     /// Iron golem arm and wolf shake timers.
     pub anim: crate::mob_anim::MobAnim,
     /// Metadata that sets the hitbox.
@@ -466,6 +468,7 @@ impl Entity {
             death_time: 0,
             removed: false,
             sheep_timer: 0,
+            in_love: 0,
             anim: crate::mob_anim::MobAnim {
                 guardian: crate::mob_anim::Guardian::new(i64::from(id)),
                 ..Default::default()
@@ -713,6 +716,22 @@ impl Entity {
         b.hit_sound.map(|(pos, pitch)| Fx::BowHit { pos, pitch })
     }
 
+    /// `EntityAnimal.onLivingUpdate`: a growing age other than 0 ends the love, else one heart every 10 ticks.
+    fn tick_love(&mut self) -> Option<Fx> {
+        if self.meta.age.is_some_and(|a| a as i8 != 0) {
+            self.in_love = 0;
+        }
+        if self.in_love <= 0 {
+            return None;
+        }
+        self.in_love -= 1;
+        (self.in_love % 10 == 0).then(|| Fx::Mood {
+            mood: Mood::LoveHeart,
+            pos: self.pos,
+            size: self.size(),
+        })
+    }
+
     /// Creeper swell: `hasIgnited` forces state 1, else `getCreeperState` (unset = 0xFF = -1).
     fn tick_creeper(&mut self) {
         if self.kind != Kind::Mob(CREEPER) || self.death_time != 0 {
@@ -835,6 +854,7 @@ impl Entity {
             self.death_time += 1;
         }
         self.sheep_timer = (self.sheep_timer - 1).max(0);
+        fx = self.tick_love().or(fx);
         self.tick_creeper();
         self.anim.begging = self.meta.begging == Some(1);
         self.anim.tick();
@@ -1284,6 +1304,8 @@ pub enum Mood {
     VillagerHearts,
     Angry,
     Happy,
+    /// The single heart of an animal in love.
+    LoveHeart,
 }
 
 impl Mood {
@@ -1293,6 +1315,7 @@ impl Mood {
         match self {
             Mood::Hearts | Mood::Smoke => (7, 0.5),
             Mood::VillagerHearts | Mood::Angry | Mood::Happy => (5, 1.0),
+            Mood::LoveHeart => (1, 0.5),
         }
     }
 }
@@ -1679,6 +1702,13 @@ impl Entities {
             }
             keep && !e.removed
         });
+    }
+
+    /// `EntityAnimal.setInLove` on the client: 600 ticks of hearts for mob `id`.
+    pub fn set_in_love(&mut self, id: i32) {
+        if let Some(e) = self.map.get_mut(&id) {
+            e.in_love = 600;
+        }
     }
 
     /// `EffectRenderer.emitParticleAtEntity`: starts the 3-tick crit (or, with `magic`, enchant crit) emitter on
@@ -2446,6 +2476,35 @@ mod tests {
             es.tick();
         }
         assert_eq!(es.get(1).unwrap().sheep_timer, 0);
+    }
+
+    /// `EntityAnimal.onLivingUpdate`: 600 ticks of love give one heart every 10 ticks, 60 in all; a baby gets none.
+    #[test]
+    fn love_spawns_a_heart_every_ten_ticks_until_it_runs_out() {
+        let mut es = Entities::default();
+        spawn(&mut es, 1, [0; 3]);
+        spawn(&mut es, 2, [0; 3]);
+        es.with(2, |e| e.meta.age = Some(0xff));
+        for id in [1, 2] {
+            es.set_in_love(id);
+        }
+        let mut ticks = Vec::new();
+        for t in 1..=700 {
+            es.tick();
+            for f in es.take_fx() {
+                if matches!(
+                    f,
+                    Fx::Mood {
+                        mood: Mood::LoveHeart,
+                        ..
+                    }
+                ) {
+                    ticks.push(t);
+                }
+            }
+        }
+        assert_eq!(ticks.len(), 60);
+        assert_eq!((ticks[0], ticks[1], ticks[59]), (10, 20, 600));
     }
 
     fn status_of(kind: u8, status: i8) -> Entities {

@@ -99,11 +99,8 @@ const FIELDS: [(&str, Kind, f32); 78] = [
 pub const HELL: i32 = 8;
 
 /// The index of the field with JSON name `name`.
-pub fn field(name: &str) -> usize {
-    FIELDS
-        .iter()
-        .position(|f| f.0 == name)
-        .expect("field name exists")
+pub fn field(name: &str) -> Option<usize> {
+    FIELDS.iter().position(|f| f.0 == name)
 }
 
 pub fn kind(i: usize) -> Kind {
@@ -249,7 +246,7 @@ mod tests {
         assert_eq!(Factory::parse("{bad"), Factory::default());
         assert_eq!(Factory::parse("[1]"), Factory::default());
         let f = Factory::parse(r#"{"fixedBiome":38}"#);
-        assert_eq!(f.0[field("fixedBiome")], -1.0);
+        assert_eq!(f.0[field("fixedBiome").unwrap()], -1.0);
     }
 
     #[test]

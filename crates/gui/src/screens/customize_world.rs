@@ -34,11 +34,11 @@ fn custom(k: &str) -> String {
 }
 
 fn slider(id: i32, k: &str, min: f32, max: f32) -> Option<Spec> {
-    Some(Spec::Slider(id, custom(k), min, max, field(k)))
+    field(k).map(|f| Spec::Slider(id, custom(k), min, max, f))
 }
 
 fn toggle(id: i32, k: &str) -> Option<Spec> {
-    Some(Spec::Toggle(id, custom(k), field(k)))
+    field(k).map(|f| Spec::Toggle(id, custom(k), f))
 }
 
 /// Page 3, the noise sliders, in `GuiCustomizeWorldScreen.func_175325_f` order.
@@ -113,7 +113,7 @@ fn pages() -> [Vec<Option<Spec>>; 4] {
         ores.push(None);
         for ((key, suffix, min, max), id) in parts.zip(ids) {
             let f = field(&format!("{ore}{suffix}"));
-            ores.push(Some(Spec::Slider(*id, custom(key), min, max, f)));
+            ores.push(f.map(|f| Spec::Slider(*id, custom(key), min, max, f)));
         }
     }
     let noise = NOISE
@@ -127,7 +127,7 @@ fn pages() -> [Vec<Option<Spec>>; 4] {
         .flat_map(|(&(k, ..), i)| {
             [
                 Some(Spec::Label(400 + i, format!("{}:", custom(k)))),
-                Some(Spec::Text(132 + i, field(k))),
+                field(k).map(|f| Spec::Text(132 + i, f)),
             ]
         })
         .collect();

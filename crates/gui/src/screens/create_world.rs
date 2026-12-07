@@ -5,7 +5,7 @@ use super::{
     centered, default_background, draw_buttons, key, press, release_all, text, wrap, Button,
     Canvas, Ctx, Mods, Nav, Screen, TextField, GRAY_LABEL, WHITE,
 };
-use ferrocraft_net_client::{create_world, world_exists, NewWorld};
+use ferrocraft_net_client::{create_world, world_exists, NewWorld, WorldSave};
 use std::hash::{BuildHasher, Hasher};
 use std::path::Path;
 
@@ -81,6 +81,30 @@ impl CreateWorld {
             folder: String::new(),
             buttons: Vec::new(),
         }
+    }
+
+    /// `func_146318_a`: the screen filled from the world that Re-Create was pressed on.
+    /// shortcut: `generatorOptions` is not copied yet; CreateWorld holds no options string on main.
+    /// `name` is `selectWorld.newWorld.copyOf` of the world name.
+    pub fn recreate(parent: Box<dyn Screen>, save: &WorldSave, name: String) -> CreateWorld {
+        let mut w = CreateWorld::new(parent);
+        w.name.text = name;
+        // A non-empty folder makes `init` keep the name; `init` then computes the real folder.
+        w.folder.clone_from(&w.name.text);
+        w.seed.text = save.seed.to_string();
+        w.world_type = TYPES
+            .iter()
+            .position(|(n, _)| n.eq_ignore_ascii_case(&save.generator))
+            .unwrap_or(0);
+        w.structures = save.structures;
+        w.cheats = save.cheats;
+        w.mode = match (save.hardcore, save.game_mode) {
+            (true, _) => Mode::Hardcore,
+            (_, 1) => Mode::Creative,
+            // Spectator keeps the default survival, as vanilla does.
+            _ => Mode::Survival,
+        };
+        w
     }
 
     fn button(&mut self, id: i32) -> &mut Button {

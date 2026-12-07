@@ -74,6 +74,11 @@ impl JavaRandom {
         }
     }
 
+    /// `nextInt()`.
+    fn next_int_unbounded(&mut self) -> i32 {
+        self.next(32)
+    }
+
     /// `nextLong`.
     fn next_long(&mut self) -> i64 {
         (i64::from(self.next(32)) << 32).wrapping_add(i64::from(self.next(32)))

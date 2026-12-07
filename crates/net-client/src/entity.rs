@@ -229,7 +229,37 @@ pub(crate) fn events(packet: &cb::Packet) -> Vec<EntityEvent> {
         .into_iter()
         .chain(meta.and_then(|m| potion(id, m)))
         .chain(meta.and_then(|m| firework(id, m)))
+        .chain(meta.and_then(|m| banner(id, m)))
         .collect()
+}
+
+/// `Items.banner`.
+const BANNER: i16 = 425;
+
+/// The banner item an item entity carries at metadata index 10: `BlockEntityTag.Base` (else the
+/// damage, as `ItemBanner.getBaseColor`) and `BlockEntityTag.Patterns`.
+fn banner(id: i32, meta: &Metadata) -> Option<EntityEvent> {
+    let Some(MetaValue::Slot(Some(s))) = find(meta, 10) else {
+        return None;
+    };
+    if s.id != BANNER {
+        return None;
+    }
+    let tag = s
+        .nbt
+        .as_ref()
+        .and_then(|n| match crate::tile::tag(&n.root, "BlockEntityTag") {
+            Some(Tag::Compound(c)) => Some(c),
+            _ => None,
+        });
+    let base = tag
+        .and_then(|c| crate::tile::int(c, "Base"))
+        .unwrap_or(s.damage as i32);
+    Some(EntityEvent::Banner {
+        id,
+        base: (base & 15) as u8,
+        layers: tag.map(crate::tile::patterns).unwrap_or_default(),
+    })
 }
 
 fn spawn_event(packet: &cb::Packet) -> Option<EntityEvent> {
@@ -547,5 +577,39 @@ mod tests {
                 collector: 1
             }]
         );
+    }
+
+    #[test]
+    fn dropped_banner_metadata_gives_base_and_patterns() {
+        let s = |k: &str, t: Tag| (k.to_string(), t);
+        let layer = vec![
+            s("Pattern", Tag::String("cre".into())),
+            s("Color", Tag::Int(15)),
+        ];
+        let tag = vec![
+            s("Base", Tag::Int(4)),
+            s("Patterns", Tag::List(vec![Tag::Compound(layer)])),
+        ];
+        let p = cb::Packet::from(cb::EntityMetadata {
+            entity_id: VarInt(7),
+            metadata: Metadata(vec![MetaEntry {
+                index: 10,
+                value: MetaValue::Slot(Some(ferrocraft_protocol::codec::ItemStack {
+                    id: BANNER,
+                    count: 1,
+                    damage: 1,
+                    nbt: Some(Nbt {
+                        name: String::new(),
+                        root: vec![s("BlockEntityTag", Tag::Compound(tag))],
+                    }),
+                })),
+            }]),
+        });
+        let decoded = cb::Packet::decode(&p.encode()).unwrap();
+        assert!(events(&decoded).contains(&EntityEvent::Banner {
+            id: 7,
+            base: 4,
+            layers: vec![("cre".into(), 15)],
+        }));
     }
 }

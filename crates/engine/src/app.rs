@@ -1938,6 +1938,10 @@ fn entity_draw(
             cape: Some(CapeSway::default()),
             stand: stand_look(e),
             head_owner: e.equipment[4].and_then(|i| i.owner),
+            banner: e
+                .banner
+                .clone()
+                .map(|(base, layers)| render::Banner { base, layers }),
             id: e.id,
             arrows: e.meta.arrows.unwrap_or(0),
             collar: match e.kind {

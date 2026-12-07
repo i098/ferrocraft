@@ -1100,6 +1100,23 @@ pub fn banner_key(b: &Banner) -> String {
     format!("banner:{}:{}", b.base, layers.join(","))
 }
 
+/// The banner a [`banner_key`] names.
+pub(crate) fn parse_banner_key(key: &str) -> Option<Banner> {
+    let (base, layers) = key.strip_prefix("banner:")?.split_once(':')?;
+    let layers = layers
+        .split(',')
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            let (p, c) = l.split_once('.')?;
+            Some((p.to_owned(), c.parse().ok()?))
+        })
+        .collect::<Option<_>>()?;
+    Some(Banner {
+        base: base.parse().ok()?,
+        layers,
+    })
+}
+
 const PATTERNS: [(&str, &str); 38] = [
     ("bs", "stripe_bottom"),
     ("ts", "stripe_top"),
@@ -1524,6 +1541,7 @@ mod tests {
             base: 15,
             layers: vec![("bo".into(), 1)],
         };
+        assert_eq!(parse_banner_key(&banner_key(&banner)), Some(banner.clone()));
         let img = banner_image(&mut read, &banner).unwrap();
         // White base: unchanged cloth. First texel then takes the red dye (0x99, 0x33, 0x33).
         assert_eq!(&img.rgba[4..8], &[200, 200, 200, 255]);

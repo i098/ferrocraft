@@ -310,6 +310,8 @@ pub struct Entity {
     pub title: String,
     /// Firework rockets: the explosions of the item at metadata index 8.
     pub explosions: Vec<FireworkExplosion>,
+    /// Dropped banners: base colour and pattern layers of the item at metadata index 10.
+    pub banner: Option<(u8, Vec<(String, u8)>)>,
     /// Slimes and magma cubes: the jump squish.
     pub squish: crate::squish::Squish,
     /// Chickens: the wing flap.
@@ -483,6 +485,7 @@ impl Entity {
             xp: 0,
             potion_ambient: false,
             explosions: Vec::new(),
+            banner: None,
             facing: 0,
             title: String::new(),
             owner: 0,
@@ -1130,6 +1133,13 @@ pub enum EntityEvent {
         id: i32,
         explosions: Vec<FireworkExplosion>,
     },
+    /// Metadata index 10 of a dropped banner: `ItemBanner.getBaseColor` and the
+    /// `BlockEntityTag.Patterns` of its item.
+    Banner {
+        id: i32,
+        base: u8,
+        layers: Vec<(String, u8)>,
+    },
     /// Metadata index 7 (potion colour) and 8 (ambient), where a packet carried them.
     Potion {
         id: i32,
@@ -1546,6 +1556,7 @@ impl Entities {
             }
             E::Effect { .. } | E::RemoveEffect { .. } => self.apply_effect(ev),
             E::Firework { id, explosions } => self.with(id, |e| e.explosions = explosions),
+            E::Banner { id, base, layers } => self.with(id, |e| e.banner = Some((base, layers))),
             E::Status { id, status } => self.handle_status(id, status),
             E::Attach { id, vehicle } => {
                 self.with(id, |e| e.vehicle = (vehicle >= 0).then_some(vehicle));

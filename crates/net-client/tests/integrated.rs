@@ -2,9 +2,9 @@
 
 use ferrocraft_net_client::{NetEvent, Session};
 use ferrocraft_protocol::nbt::{Nbt, Tag};
-use ferrocraft_protocol::Wire;
-use flate2::{write::GzEncoder, Compression};
-use std::io::Write;
+use ferrocraft_protocol::{Reader, Wire};
+use flate2::{read::GzDecoder, write::GzEncoder, Compression};
+use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 use world::region::{Chunk, Region};
 use world::server::Server;
@@ -33,15 +33,16 @@ fn chunk_nbt(cx: i32, cz: i32) -> Vec<u8> {
     raw
 }
 
-fn make_world(dir: &std::path::Path) {
+fn make_world(dir: &std::path::Path, extra: Vec<(String, Tag)>) {
     std::fs::create_dir_all(dir.join("region")).unwrap();
-    let data = vec![
+    let mut data = vec![
         ("SpawnX".into(), Tag::Int(8)),
         ("SpawnY".into(), Tag::Int(64)),
         ("SpawnZ".into(), Tag::Int(8)),
         ("GameType".into(), Tag::Int(1)),
         ("DayTime".into(), Tag::Long(6000)),
     ];
+    data.extend(extra);
     let mut raw = Vec::new();
     Nbt {
         name: String::new(),
@@ -63,7 +64,7 @@ fn make_world(dir: &std::path::Path) {
 fn local_login_gets_join_chunks_and_spawn_position() {
     let dir = std::env::temp_dir().join(format!("fc-integrated-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    make_world(&dir);
+    make_world(&dir, Vec::new());
     let server = Server::start(&dir).expect("load");
     let mut s =
         Session::connect_local(server.connect(1).unwrap(), "Ferro", "vanilla").expect("login");
@@ -97,5 +98,83 @@ fn local_login_gets_join_chunks_and_spawn_position() {
     )));
     drop(s);
     server.stop().expect("save");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn level_data(dir: &std::path::Path) -> Vec<(String, Tag)> {
+    let mut raw = Vec::new();
+    GzDecoder::new(&std::fs::read(dir.join("level.dat")).unwrap()[..])
+        .read_to_end(&mut raw)
+        .unwrap();
+    let nbt = Nbt::read(&mut Reader::new(&raw)).unwrap();
+    match nbt.root.into_iter().find(|(k, _)| k == "Data") {
+        Some((_, Tag::Compound(d))) => d,
+        other => panic!("no Data: {other:?}"),
+    }
+}
+
+fn get<'a>(c: &'a [(String, Tag)], key: &str) -> Option<&'a Tag> {
+    c.iter().find(|(k, _)| k == key).map(|(_, t)| t)
+}
+
+#[test]
+fn pause_stops_the_clock_and_saves_the_player_position() {
+    let dir = std::env::temp_dir().join(format!("fc-integrated-pause-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let player = Tag::Compound(vec![
+        ("Health".into(), Tag::Short(20)),
+        (
+            "Pos".into(),
+            Tag::List(vec![Tag::Double(8.5), Tag::Double(65.0), Tag::Double(8.5)]),
+        ),
+        (
+            "Rotation".into(),
+            Tag::List(vec![Tag::Float(0.0), Tag::Float(0.0)]),
+        ),
+    ]);
+    make_world(&dir, vec![("Player".into(), player)]);
+    let server = Server::start(&dir).expect("load");
+    let mut s =
+        Session::connect_local(server.connect(1).unwrap(), "Ferro", "vanilla").expect("login");
+    let end = Instant::now() + Duration::from_secs(10);
+    while !s
+        .poll()
+        .iter()
+        .any(|e| matches!(e, NetEvent::PlayerPosLook { .. }))
+    {
+        assert!(Instant::now() < end, "no position");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    s.send_position_look(20.5, 70.0, -3.25, 90.0, 15.0, false)
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    server.set_paused(true);
+    // The first paused tick saves; later paused ticks leave the clock alone.
+    std::thread::sleep(Duration::from_millis(300));
+    let first = level_data(&dir);
+    std::thread::sleep(Duration::from_millis(500));
+    let later = level_data(&dir);
+    let player = match get(&first, "Player") {
+        Some(Tag::Compound(p)) => p,
+        other => panic!("no Player: {other:?}"),
+    };
+    assert!(
+        matches!(get(player, "Pos"), Some(Tag::List(l)) if matches!(l.as_slice(),
+        [Tag::Double(x), Tag::Double(y), Tag::Double(z)] if (*x, *y, *z) == (20.5, 70.0, -3.25)))
+    );
+    assert!(
+        matches!(get(player, "Rotation"), Some(Tag::List(l)) if matches!(l.as_slice(),
+        [Tag::Float(yaw), Tag::Float(pitch)] if (*yaw, *pitch) == (90.0, 15.0)))
+    );
+    assert!(matches!(get(player, "Health"), Some(Tag::Short(20))));
+    let day = |d: &[(String, Tag)]| match get(d, "DayTime") {
+        Some(Tag::Long(t)) => *t,
+        other => panic!("{other:?}"),
+    };
+    assert!(day(&first) > 6000, "the clock ran before the pause");
+    drop(s);
+    let stats = server.stop().expect("save");
+    assert_eq!(stats.end_time, day(&first), "no tick while paused");
+    assert_eq!(day(&later), day(&first));
     std::fs::remove_dir_all(&dir).unwrap();
 }

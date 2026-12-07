@@ -335,6 +335,29 @@ impl App {
         }
     }
 
+    /// `Minecraft.isGamePaused`: singleplayer with a pausing screen open stops the world on
+    /// both sides (`runTick` and `IntegratedServer.tick`, which waits for the play handler).
+    fn sync_pause(&self) -> bool {
+        let Some(s) = &self.integrated else {
+            return false;
+        };
+        let paused = self.ui.in_world && self.ui.pauses();
+        s.set_paused(paused);
+        paused
+    }
+
+    fn tick_container(&mut self) {
+        let m = metrics!(self);
+        let reqs = self.container.as_mut().map(|c| {
+            let reqs = c.tick(&self.game.inv, &m);
+            c.sync_game_mode(&self.game.inv);
+            reqs
+        });
+        if let Some(reqs) = reqs {
+            self.send_requests(reqs);
+        }
+    }
+
     fn tick_once(&mut self) {
         self.replay_held_mouse();
         self.chat_tick();
@@ -347,15 +370,10 @@ impl App {
         let m = metrics!(self);
         let q = self.ui.tick(&m);
         self.run_effects(q);
-        let m = metrics!(self);
-        let reqs = self.container.as_mut().map(|c| {
-            let reqs = c.tick(&self.game.inv, &m);
-            c.sync_game_mode(&self.game.inv);
-            reqs
-        });
-        if let Some(reqs) = reqs {
-            self.send_requests(reqs);
+        if self.sync_pause() {
+            return;
         }
+        self.tick_container();
         let playing = self.game.player.is_some() && !self.ui.is_open() && self.container.is_none();
         if self.game.player.is_some() {
             self.sync_held_slot();
@@ -1479,7 +1497,9 @@ impl App {
     fn open_pause(&mut self) {
         if !self.ui.is_open() && self.container.is_none() {
             let m = metrics!(self);
-            let q = self.ui.open(&m, boxed(Pause::default()));
+            let q = self
+                .ui
+                .open(&m, boxed(Pause::new(self.integrated.is_some())));
             self.run_effects(q);
         }
     }

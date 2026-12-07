@@ -2,7 +2,7 @@
 //! world-info part of `WorldServer.tick` (total time, day time, weather timers).
 //!
 //! `Server::start` loads `level.dat` and every region of an existing world on a new thread, ticks
-//! it at 20 TPS and saves it when `Server::stop` is called. `Server::connect` adds a client through
+//! it at 20 TPS and saves it on pause and on `Server::stop`. `Server::connect` adds a client through
 //! an in-process channel (see [`players`]). Chunks stay as region NBT bytes: no world generation,
 //! block ticks or entities yet.
 
@@ -143,11 +143,20 @@ impl LevelInfo {
         }
     }
 
+    fn get_mut(&mut self, key: &str) -> Option<&mut Tag> {
+        self.data.iter_mut().find(|(k, _)| k == key).map(|(_, t)| t)
+    }
+
     fn set(&mut self, key: &str, tag: Tag) {
-        match self.data.iter_mut().find(|(k, _)| k == key) {
-            Some(slot) => slot.1 = tag,
-            None => self.data.push((key.to_owned(), tag)),
-        }
+        set(&mut self.data, key, tag);
+    }
+}
+
+/// `NBTTagCompound.setTag`: replace the tag of `key`, else add it.
+fn set(c: &mut Compound, key: &str, tag: Tag) {
+    match c.iter_mut().find(|(k, _)| k == key) {
+        Some(slot) => slot.1 = tag,
+        None => c.push((key.to_owned(), tag)),
     }
 }
 
@@ -288,6 +297,7 @@ impl Stats {
 /// A running integrated server thread.
 pub struct Server {
     running: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     thread: thread::JoinHandle<io::Result<Stats>>,
     joins: mpsc::Sender<Player>,
 }
@@ -298,9 +308,10 @@ impl Server {
     pub fn start(dir: impl Into<PathBuf>) -> io::Result<Self> {
         let dir = dir.into();
         let running = Arc::new(AtomicBool::new(true));
+        let paused = Arc::new(AtomicBool::new(false));
         let (loaded, wait) = mpsc::channel();
         let (joins, joined) = mpsc::channel();
-        let flag = Arc::clone(&running);
+        let (flag, pause) = (Arc::clone(&running), Arc::clone(&paused));
         let thread = thread::Builder::new()
             .name("Server thread".into())
             .spawn(move || {
@@ -315,11 +326,12 @@ impl Server {
                         return Err(io::Error::other("world load failed"));
                     }
                 };
-                run(&mut world, &flag, &joined)
+                run(&mut world, &flag, &pause, &joined)
             })?;
         match wait.recv() {
             Ok(Ok(())) => Ok(Self {
                 running,
+                paused,
                 thread,
                 joins,
             }),
@@ -342,6 +354,11 @@ impl Server {
         })
     }
 
+    /// `IntegratedServer.isGamePaused`: the client's `Minecraft.isGamePaused`, read each tick.
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Release);
+    }
+
     /// Stops the loop after the current tick, saves the world and returns the stats.
     pub fn stop(self) -> io::Result<Stats> {
         self.running.store(false, Ordering::Release);
@@ -355,6 +372,7 @@ impl Server {
 fn run(
     world: &mut World,
     running: &AtomicBool,
+    paused: &AtomicBool,
     joins: &mpsc::Receiver<Player>,
 ) -> io::Result<Stats> {
     let start = Instant::now();
@@ -363,28 +381,27 @@ fn run(
     let mut last = Instant::now();
     let mut behind = 0u64;
     let mut players: Vec<Player> = Vec::new();
+    let mut was_paused = false;
     while running.load(Ordering::Acquire) {
         let now = Instant::now();
         behind += (now.duration_since(last).as_millis() as u64).min(MAX_BEHIND_MS);
         last = now;
         while behind > TICK_MS {
             behind -= TICK_MS;
+            if skip_paused(world, &players, paused, &mut was_paused) {
+                continue;
+            }
             let t = Instant::now();
             world.tick();
             players.extend(joins.try_iter());
-            // `NetworkSystem.networkTick`: a failed connection drops only that player.
-            players.retain_mut(|p| {
-                p.tick(world)
-                    .map_err(|e| eprintln!("A player lost connection: {e}"))
-                    .is_ok()
-            });
+            network_tick(world, &mut players);
             ticks += 1;
             max_tick = max_tick.max(t.elapsed());
         }
         thread::sleep(Duration::from_millis(TICK_MS.saturating_sub(behind).max(1)));
     }
     let elapsed = start.elapsed();
-    world.save()?;
+    save(world, &players)?;
     Ok(Stats {
         ticks,
         elapsed,
@@ -402,6 +419,39 @@ fn run(
         start_time,
         end_time: world.day_time,
     })
+}
+
+/// `IntegratedServer.tick`: a paused game skips the tick; the first paused tick saves.
+fn skip_paused(world: &mut World, players: &[Player], paused: &AtomicBool, was: &mut bool) -> bool {
+    let now = paused.load(Ordering::Acquire);
+    if now && !*was {
+        if let Err(e) = save(world, players) {
+            eprintln!("Couldn't save the world on pause: {e}");
+        }
+    }
+    *was = now;
+    now
+}
+
+/// `NetworkSystem.networkTick`: a failed connection drops only that player, and
+/// `playerLoggedOut` keeps its position for the next save.
+fn network_tick(world: &mut World, players: &mut Vec<Player>) {
+    players.retain_mut(|p| match p.tick(world) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("A player lost connection: {e}");
+            p.save(world);
+            false
+        }
+    });
+}
+
+/// `saveAllPlayerData`, then `saveAllWorlds`.
+fn save(world: &mut World, players: &[Player]) -> io::Result<()> {
+    for p in players {
+        p.save(world);
+    }
+    world.save()
 }
 
 /// One `updateWeather` timer: reroll at zero, else count down and toggle the flag on reaching zero.

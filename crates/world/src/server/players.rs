@@ -12,6 +12,7 @@ use std::{
 use ferrocraft_protocol::{
     frame::{FrameDecoder, FrameEncoder},
     handshake, login,
+    nbt::Tag,
     play::serverbound as sb,
     Error, PacketSet,
 };
@@ -19,7 +20,7 @@ use ferrocraft_protocol::{
 mod chunks;
 mod join;
 
-use super::{bad, World};
+use super::{bad, set, World};
 
 /// The client ends of a local connection. Each message is one encoded frame; an empty message
 /// closes the connection.
@@ -44,6 +45,8 @@ pub(super) struct Player {
     /// The client's render distance, as `IntegratedServer` uses `renderDistanceChunks`.
     view: i32,
     pos: [f64; 3],
+    /// Yaw and pitch.
+    look: (f32, f32),
     center: Option<(i32, i32)>,
     sent: HashSet<(i32, i32)>,
 }
@@ -59,6 +62,7 @@ impl Player {
             // `PlayerManager` clamps the view distance to 3..=32.
             view: view.clamp(3, 32),
             pos: [0.0; 3],
+            look: (0.0, 0.0),
             center: None,
             sent: HashSet::new(),
         }
@@ -105,16 +109,48 @@ impl Player {
                     return Err(bad("encryption on a local channel".into()))
                 }
             },
-            State::Play => match sb::Packet::decode(frame) {
-                Ok(sb::Packet::PlayerPosition(p)) => self.pos = [p.x, p.y, p.z],
-                Ok(sb::Packet::PlayerPositionAndLook(p)) => self.pos = [p.x, p.y, p.z],
-                // shortcut: other play packets do nothing until the server runs players
-                // (dig, place, inventory, chat); add their handlers with those features.
-                Ok(_) | Err(Error::UnknownPacket(_)) => {}
-                Err(e) => return Err(to_io(e)),
-            },
+            State::Play => self.handle_play(frame)?,
         }
         Ok(())
+    }
+
+    fn handle_play(&mut self, frame: &[u8]) -> io::Result<()> {
+        match sb::Packet::decode(frame) {
+            Ok(sb::Packet::PlayerPosition(p)) => self.pos = [p.x, p.y, p.z],
+            Ok(sb::Packet::PlayerLook(p)) => self.look = (p.yaw, p.pitch),
+            Ok(sb::Packet::PlayerPositionAndLook(p)) => {
+                self.pos = [p.x, p.y, p.z];
+                self.look = (p.yaw, p.pitch);
+            }
+            // shortcut: other play packets do nothing until the server runs players
+            // (dig, place, inventory, chat); add their handlers with those features.
+            Ok(_) | Err(Error::UnknownPacket(_)) => {}
+            Err(e) => return Err(to_io(e)),
+        }
+        Ok(())
+    }
+
+    /// `ServerConfigurationManager.writePlayerData` of the host: `Pos` and `Rotation` into
+    /// `Data.Player` of level.dat (until Open to LAN, the host is the only player). A world without
+    /// one gets a new compound; vanilla reads its missing tags as defaults (full health, empty
+    /// inventory, the world's game type).
+    pub(super) fn save(&self, world: &mut World) {
+        if !matches!(self.state, State::Play) {
+            return;
+        }
+        if world.info.get("Player").is_none() {
+            world.info.set("Player", Tag::Compound(Vec::new()));
+        }
+        let Some(Tag::Compound(p)) = world.info.get_mut("Player") else {
+            return;
+        };
+        set(p, "Pos", Tag::List(self.pos.map(Tag::Double).to_vec()));
+        let (yaw, pitch) = self.look;
+        set(
+            p,
+            "Rotation",
+            Tag::List(vec![Tag::Float(yaw), Tag::Float(pitch)]),
+        );
     }
 
     fn send(&mut self, packet: &impl PacketSet) -> io::Result<()> {

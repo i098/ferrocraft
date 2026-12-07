@@ -53,21 +53,26 @@ impl Rng {
 
     /// `GenLayer.selectModeOrRandom`.
     fn mode_or_random(&mut self, a: i32, b: i32, c: i32, d: i32) -> i32 {
-        if b == c && c == d {
-            b
-        } else if (a == b && (a == c || a == d || c != d))
-            || (a == c && (a == d || b != d))
-            || (a == d && b != c)
-        {
-            a
-        } else if (b == c && a != d) || (b == d && a != c) {
-            b
-        } else if c == d && a != b {
-            c
-        } else {
-            self.pick(&[a, b, c, d])
-        }
+        mode(a, b, c, d).unwrap_or_else(|| self.pick(&[a, b, c, d]))
     }
+}
+
+fn mode(a: i32, b: i32, c: i32, d: i32) -> Option<i32> {
+    if b == c && c == d {
+        Some(b)
+    } else if first_wins(a, b, c, d) {
+        Some(a)
+    } else if (b == c && a != d) || (b == d && a != c) {
+        Some(b)
+    } else if c == d && a != b {
+        Some(c)
+    } else {
+        None
+    }
+}
+
+fn first_wins(a: i32, b: i32, c: i32, d: i32) -> bool {
+    (a == b && (a == c || a == d || c != d)) || (a == c && (a == d || b != d)) || (a == d && b != c)
 }
 
 #[derive(Clone, Copy)]
@@ -192,16 +197,8 @@ impl Layer {
                 let mut r = Rng::at(self.ws, ((i + px) << 1) as i64, ((j + pz) << 1) as i64);
                 let b = p[(i + 1 + j * pw) as usize];
                 let d = p[(i + 1 + (j + 1) * pw) as usize];
-                t[k] = a;
-                t[k + tw as usize] = r.pick(&[a, c]);
-                k += 1;
-                t[k] = r.pick(&[a, b]);
-                t[k + tw as usize] = if fuzzy {
-                    r.pick(&[a, b, c, d])
-                } else {
-                    r.mode_or_random(a, b, c, d)
-                };
-                k += 1;
+                zoom_cell(&mut t, tw as usize, k, &mut r, [a, b, c, d], fuzzy);
+                k += 2;
                 a = b;
                 c = d;
             }
@@ -233,25 +230,7 @@ impl Layer {
                 ];
                 let b = p[(i + 1 + l * pw) as usize] & 255;
                 let d = p[(i + 1 + (l + 1) * pw) as usize] & 255;
-                for zz in 0..4 {
-                    let row = (((l << 2) + zz) * tw + (i << 2)) as usize;
-                    for xx in 0..4 {
-                        let dist = pts.map(|(px, pz)| {
-                            (zz as f64 - pz) * (zz as f64 - pz)
-                                + (xx as f64 - px) * (xx as f64 - px)
-                        });
-                        let less = |n: usize| (0..4).all(|o| o == n || dist[n] < dist[o]);
-                        t[row + xx as usize] = if less(0) {
-                            a
-                        } else if less(1) {
-                            b
-                        } else if less(2) {
-                            c
-                        } else {
-                            d
-                        };
-                    }
-                }
+                voronoi_block(&mut t, tw, (i, l), &pts, [a, b, c, d]);
                 a = b;
                 c = d;
             }
@@ -266,15 +245,7 @@ impl Layer {
             for j in 0..w {
                 let v = &mut p[(j + i * w) as usize];
                 let mut r = Rng::at(self.ws, (x + j) as i64, (z + i) as i64);
-                *v = match self.op {
-                    Op::EdgeSpecial if *v != 0 && r.next(13) == 0 => {
-                        *v | (((1 + r.next(15)) << 8) & 3840)
-                    }
-                    Op::Biome => biome(&mut r, *v),
-                    Op::RiverInit if *v > 0 => r.next(299999) + 2,
-                    Op::RiverInit => 0,
-                    _ => *v,
-                };
+                *v = point_cell(self.op, &mut r, *v);
             }
         }
         p
@@ -307,61 +278,75 @@ impl Layer {
     }
 
     fn cell(&self, r: &mut Rng, n: &Nbr) -> i32 {
-        let k = n.c;
-        let cross = n.cross();
         match self.op {
             Op::AddIsland => add_island(r, n),
-            Op::RemoveTooMuchOcean => {
-                if k == 0 && cross == [0; 4] && r.next(2) == 0 {
-                    1
-                } else {
-                    k
-                }
-            }
-            Op::AddSnow if k == 0 => 0,
-            Op::AddSnow => match r.next(6) {
-                0 => 4,
-                1 => 3,
-                _ => 1,
-            },
-            Op::EdgeCoolWarm if k == 1 && cross.iter().any(|&v| v == 3 || v == 4) => 2,
-            Op::EdgeHeatIce if k == 4 && cross.iter().any(|&v| v == 1 || v == 2) => 3,
-            Op::AddMushroomIsland
-                if k == 0 && [n.nw, n.ne, n.sw, n.se] == [0; 4] && r.next(100) == 0 =>
-            {
-                14
-            }
-            Op::DeepOcean if k == 0 && cross == [0; 4] => 24,
+            Op::RemoveTooMuchOcean => remove_too_much_ocean(r, n),
+            Op::AddSnow => add_snow(r, n.c),
             Op::BiomeEdge => biome_edge(n),
-            Op::River => {
-                let f = |v: i32| if v >= 2 { 2 + (v & 1) } else { v };
-                if cross.iter().all(|&v| f(v) == f(k)) {
-                    -1
-                } else {
-                    7
-                }
-            }
-            Op::Smooth => {
-                if n.w == n.e && n.n == n.s {
-                    if r.next(2) == 0 {
-                        n.w
-                    } else {
-                        n.n
-                    }
-                } else if n.n == n.s {
-                    n.n
-                } else if n.w == n.e {
-                    n.w
-                } else {
-                    k
-                }
-            }
-            Op::RareBiome if r.next(57) == 0 && k == 1 => 129,
+            Op::River => river(n),
+            Op::Smooth => smooth(r, n),
             Op::Shore => shore(n),
-            _ => k,
+            op => rare_cell(op, r, n),
         }
     }
+}
 
+fn cross_has(n: &Nbr, a: i32, b: i32) -> bool {
+    n.cross().iter().any(|&v| v == a || v == b)
+}
+
+fn rare_cell(op: Op, r: &mut Rng, n: &Nbr) -> i32 {
+    match op {
+        Op::EdgeCoolWarm => edge_cool_warm(n),
+        Op::EdgeHeatIce => edge_heat_ice(n),
+        Op::DeepOcean => deep_ocean(n),
+        Op::AddMushroomIsland => mushroom_island(r, n),
+        Op::RareBiome => rare_biome(r, n),
+        _ => n.c,
+    }
+}
+
+fn edge_cool_warm(n: &Nbr) -> i32 {
+    if n.c == 1 && cross_has(n, 3, 4) {
+        2
+    } else {
+        n.c
+    }
+}
+
+fn edge_heat_ice(n: &Nbr) -> i32 {
+    if n.c == 4 && cross_has(n, 1, 2) {
+        3
+    } else {
+        n.c
+    }
+}
+
+fn deep_ocean(n: &Nbr) -> i32 {
+    if n.c == 0 && n.cross() == [0; 4] {
+        24
+    } else {
+        n.c
+    }
+}
+
+fn mushroom_island(r: &mut Rng, n: &Nbr) -> i32 {
+    if n.c == 0 && [n.nw, n.ne, n.sw, n.se] == [0; 4] && r.next(100) == 0 {
+        14
+    } else {
+        n.c
+    }
+}
+
+fn rare_biome(r: &mut Rng, n: &Nbr) -> i32 {
+    if r.next(57) == 0 && n.c == 1 {
+        129
+    } else {
+        n.c
+    }
+}
+
+impl Layer {
     fn hills(&self, a: &Layer, b: &Layer, x: i32, z: i32, w: i32, h: i32) -> Vec<i32> {
         let pw = w + 2;
         let p = a.get(x - 1, z - 1, pw, h + 2);
@@ -373,32 +358,11 @@ impl Layer {
                 let k = at(1, 1);
                 let l = q[(j + 1 + (i + 1) * pw) as usize];
                 let mut r = Rng::at(self.ws, (x + j) as i64, (z + i) as i64);
-                let v = if k != 0 && l >= 2 && (l - 2) % 29 == 1 && k < 128 {
-                    if exists(k + 128) {
-                        k + 128
-                    } else {
-                        k
-                    }
-                } else {
-                    let flag = (l - 2) % 29 == 0;
-                    if r.next(3) != 0 && !flag {
-                        k
-                    } else {
-                        let mut i1 = hill_of(&mut r, k);
-                        if flag && i1 != k {
-                            i1 = if exists(i1 + 128) { i1 + 128 } else { k };
-                        }
-                        let same = [at(0, 1), at(1, 2), at(1, 0), at(2, 1)]
-                            .iter()
-                            .filter(|&&v| equal_or_mesa_plateau(v, k))
-                            .count();
-                        if i1 != k && same >= 3 {
-                            i1
-                        } else {
-                            k
-                        }
-                    }
-                };
+                let same = [at(0, 1), at(1, 2), at(1, 0), at(2, 1)]
+                    .iter()
+                    .filter(|&&v| equal_or_mesa_plateau(v, k))
+                    .count();
+                let v = hill_cell(&mut r, k, l, same);
                 out.push(v);
             }
         }
@@ -421,6 +385,123 @@ impl Layer {
     }
 }
 
+fn add_snow(r: &mut Rng, k: i32) -> i32 {
+    if k == 0 {
+        return 0;
+    }
+    match r.next(6) {
+        0 => 4,
+        1 => 3,
+        _ => 1,
+    }
+}
+
+fn remove_too_much_ocean(r: &mut Rng, n: &Nbr) -> i32 {
+    if n.c == 0 && n.cross() == [0; 4] && r.next(2) == 0 {
+        1
+    } else {
+        n.c
+    }
+}
+
+fn river(n: &Nbr) -> i32 {
+    let f = |v: i32| if v >= 2 { 2 + (v & 1) } else { v };
+    if n.cross().iter().all(|&v| f(v) == f(n.c)) {
+        -1
+    } else {
+        7
+    }
+}
+
+fn smooth(r: &mut Rng, n: &Nbr) -> i32 {
+    let (we, ns) = (n.w == n.e, n.n == n.s);
+    match (we, ns) {
+        (true, true) => {
+            if r.next(2) == 0 {
+                n.w
+            } else {
+                n.n
+            }
+        }
+        (false, true) => n.n,
+        (true, false) => n.w,
+        _ => n.c,
+    }
+}
+
+/// One `GenLayerHills` cell; `same` counts the cross neighbours equal to `k`.
+fn hill_cell(r: &mut Rng, k: i32, l: i32, same: usize) -> i32 {
+    let mutated = |v: i32| if exists(v + 128) { v + 128 } else { k };
+    if k != 0 && l >= 2 && (l - 2) % 29 == 1 && k < 128 {
+        return mutated(k);
+    }
+    let flag = (l - 2) % 29 == 0;
+    if r.next(3) != 0 && !flag {
+        return k;
+    }
+    let mut i1 = hill_of(r, k);
+    if flag && i1 != k {
+        i1 = mutated(i1);
+    }
+    if i1 != k && same >= 3 {
+        i1
+    } else {
+        k
+    }
+}
+
+/// Fills the 4x4 block at cell `(i, l)` with the parent value of the nearest jittered corner.
+fn voronoi_block(
+    t: &mut [i32],
+    tw: i32,
+    (i, l): (i32, i32),
+    pts: &[(f64, f64); 4],
+    abcd: [i32; 4],
+) {
+    for zz in 0..4 {
+        let row = (((l << 2) + zz) * tw + (i << 2)) as usize;
+        for xx in 0..4 {
+            let dist = pts.map(|(px, pz)| {
+                (zz as f64 - pz) * (zz as f64 - pz) + (xx as f64 - px) * (xx as f64 - px)
+            });
+            let nearest = (0..4)
+                .find(|&n| (0..4).all(|o| o == n || dist[n] < dist[o]))
+                .unwrap_or(3);
+            t[row + xx as usize] = abcd[nearest];
+        }
+    }
+}
+
+fn point_cell(op: Op, r: &mut Rng, v: i32) -> i32 {
+    match op {
+        Op::EdgeSpecial => edge_special(r, v),
+        Op::Biome => biome(r, v),
+        Op::RiverInit if v > 0 => r.next(299999) + 2,
+        Op::RiverInit => 0,
+        _ => v,
+    }
+}
+
+fn edge_special(r: &mut Rng, v: i32) -> i32 {
+    if v != 0 && r.next(13) == 0 {
+        v | (((1 + r.next(15)) << 8) & 3840)
+    } else {
+        v
+    }
+}
+
+/// Writes the 2x2 output block at `k` for the parent cells `[a, b, c, d]`.
+fn zoom_cell(t: &mut [i32], tw: usize, k: usize, r: &mut Rng, [a, b, c, d]: [i32; 4], fuzzy: bool) {
+    t[k] = a;
+    t[k + tw] = r.pick(&[a, c]);
+    t[k + 1] = r.pick(&[a, b]);
+    t[k + 1 + tw] = if fuzzy {
+        r.pick(&[a, b, c, d])
+    } else {
+        r.mode_or_random(a, b, c, d)
+    };
+}
+
 fn crop(t: &[i32], tw: i32, ox: i32, oz: i32, w: i32, h: i32) -> Vec<i32> {
     let mut out = Vec::with_capacity((w * h) as usize);
     for k in 0..h {
@@ -435,32 +516,21 @@ fn add_island(r: &mut Rng, n: &Nbr) -> i32 {
     let corners = [n.nw, n.ne, n.sw, n.se];
     if k != 0 || corners == [0; 4] {
         if k > 0 && corners.contains(&0) && r.next(5) == 0 {
-            if k == 4 {
-                4
-            } else {
-                0
-            }
-        } else {
-            k
+            return if k == 4 { 4 } else { 0 };
         }
-    } else {
-        let mut bound = 1;
-        let mut v = 1;
-        for c in corners {
-            if c != 0 {
-                if r.next(bound) == 0 {
-                    v = c;
-                }
-                bound += 1;
-            }
+        return k;
+    }
+    let (mut bound, mut v) = (1, 1);
+    for c in corners.into_iter().filter(|&c| c != 0) {
+        if r.next(bound) == 0 {
+            v = c;
         }
-        if r.next(3) == 0 {
-            v
-        } else if v == 4 {
-            4
-        } else {
-            0
-        }
+        bound += 1;
+    }
+    match (r.next(3) == 0, v) {
+        (true, _) => v,
+        (false, 4) => 4,
+        _ => 0,
     }
 }
 
@@ -508,15 +578,22 @@ fn biome_edge(n: &Nbr) -> i32 {
             20
         };
     }
-    for (target, edge) in [(38, 37), (39, 37), (32, 5)] {
-        if k == target {
-            return if cross.iter().all(|&v| equal_or_mesa_plateau(v, target)) {
-                k
-            } else {
-                edge
-            };
-        }
+    match edge_target(k) {
+        Some((target, _)) if cross.iter().all(|&v| equal_or_mesa_plateau(v, target)) => k,
+        Some((_, edge)) => edge,
+        None => biome_edge_rest(k, &cross),
     }
+}
+
+fn edge_target(k: i32) -> Option<(i32, i32)> {
+    match k {
+        38 | 39 => Some((k, 37)),
+        32 => Some((32, 5)),
+        _ => None,
+    }
+}
+
+fn biome_edge_rest(k: i32, cross: &[i32; 4]) -> i32 {
     match k {
         2 if cross.contains(&12) => 34,
         6 if cross.iter().any(|&v| v == 2 || v == 30 || v == 12) => 1,
@@ -527,27 +604,12 @@ fn biome_edge(n: &Nbr) -> i32 {
 
 /// The hill variant that `GenLayerHills` tries for biome `k`.
 fn hill_of(r: &mut Rng, k: i32) -> i32 {
+    if let Some(v) = hill_fixed(k) {
+        return v;
+    }
     match k {
-        2 => 17,
-        4 => 18,
-        27 => 28,
-        29 => 1,
-        5 => 19,
-        32 => 33,
-        30 => 31,
-        1 => {
-            if r.next(3) == 0 {
-                18
-            } else {
-                4
-            }
-        }
-        12 => 13,
-        21 => 22,
-        0 => 24,
-        3 => 34,
-        35 => 36,
-        _ if equal_or_mesa_plateau(k, 38) => 37,
+        1 if r.next(3) == 0 => 18,
+        1 => 4,
         24 if r.next(3) == 0 => {
             if r.next(2) == 0 {
                 1
@@ -557,6 +619,25 @@ fn hill_of(r: &mut Rng, k: i32) -> i32 {
         }
         _ => k,
     }
+}
+
+fn hill_fixed(k: i32) -> Option<i32> {
+    Some(match k {
+        2 => 17,
+        4 => 18,
+        27 => 28,
+        29 => 1,
+        5 => 19,
+        32 => 33,
+        30 => 31,
+        12 => 13,
+        21 => 22,
+        0 => 24,
+        3 => 34,
+        35 => 36,
+        _ if equal_or_mesa_plateau(k, 38) => 37,
+        _ => return None,
+    })
 }
 
 fn jungle_compatible(v: i32) -> bool {
@@ -569,25 +650,38 @@ fn shore(n: &Nbr) -> i32 {
     let near_ocean = cross.iter().any(|&v| oceanic(v));
     match k {
         14 if cross.contains(&0) => 15,
-        14 => k,
-        _ if class(k) == Some(21) => {
-            if !cross.iter().all(|&v| jungle_compatible(v)) {
-                23
-            } else if near_ocean {
-                16
-            } else {
-                k
-            }
-        }
+        14 | 0 | 24 | 7 | 6 => k,
+        _ if class(k) == Some(21) => shore_jungle(k, &cross, near_ocean),
+        37 | 38 => shore_mesa(k, &cross, near_ocean),
+        _ => shore_other(k, near_ocean),
+    }
+}
+
+fn shore_other(k: i32, near_ocean: bool) -> i32 {
+    match k {
         3 | 34 | 20 if near_ocean => 25,
-        3 | 34 | 20 => k,
         _ if snowy(k) && near_ocean => 26,
+        3 | 34 | 20 => k,
         _ if snowy(k) => k,
-        37 | 38 if near_ocean => k,
-        37 | 38 if cross.iter().all(|&v| mesa(v)) => k,
-        37 | 38 => 2,
-        0 | 24 | 7 | 6 => k,
         _ if near_ocean => 16,
         _ => k,
+    }
+}
+
+fn shore_jungle(k: i32, cross: &[i32; 4], near_ocean: bool) -> i32 {
+    if !cross.iter().all(|&v| jungle_compatible(v)) {
+        23
+    } else if near_ocean {
+        16
+    } else {
+        k
+    }
+}
+
+fn shore_mesa(k: i32, cross: &[i32; 4], near_ocean: bool) -> i32 {
+    if near_ocean || cross.iter().all(|&v| mesa(v)) {
+        k
+    } else {
+        2
     }
 }

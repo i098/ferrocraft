@@ -206,6 +206,8 @@ pub struct SizeMeta {
     pub carried: Option<i16>,
     /// Enderman: metadata byte 18, `isScreaming`.
     pub screaming: Option<u8>,
+    /// Living entities: metadata byte 15, `isAIDisabled` (the `NoAI` tag).
+    pub no_ai: Option<u8>,
 }
 
 impl SizeMeta {
@@ -237,6 +239,7 @@ impl SizeMeta {
         self.ignited = new.ignited.or(self.ignited);
         self.carried = new.carried.or(self.carried);
         self.screaming = new.screaming.or(self.screaming);
+        self.no_ai = new.no_ai.or(self.no_ai);
     }
 }
 
@@ -800,6 +803,7 @@ impl Entity {
                 self.yaw,
                 self.pos[1],
                 self.health.is_some_and(|h| h <= 0.0),
+                self.meta.no_ai.unwrap_or(0) != 0,
             );
         }
         self.use_ticks =

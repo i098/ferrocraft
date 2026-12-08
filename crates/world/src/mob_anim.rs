@@ -281,10 +281,15 @@ impl Default for Dragon {
 
 impl Dragon {
     /// One client tick before the position eases toward the server's: `vel` is the entity velocity,
-    /// `yaw` and `y` are the current ones. A dead dragon only latches `lastWingPosition`.
-    pub fn tick(&mut self, vel: [f64; 3], yaw: f32, y: f64, dead: bool) {
+    /// `yaw` and `y` are the current ones. A dead dragon only latches `lastWingPosition`; a NoAI one
+    /// (`isAIDisabled`) holds the wings at 0.5 and keeps its ring buffer.
+    pub fn tick(&mut self, vel: [f64; 3], yaw: f32, y: f64, dead: bool, no_ai: bool) {
         self.prev_wing = self.wing;
         if dead {
+            return;
+        }
+        if no_ai {
+            self.wing = 0.5;
             return;
         }
         let flat = (vel[0] * vel[0] + vel[2] * vel[2]).sqrt() as f32;
@@ -383,6 +388,7 @@ mod flyer_tests {
                 velocity,
                 yaw + turn * tick as f32,
                 70.0 + 4.0 * (0.3 * tick as f64).sin(),
+                false,
                 false,
             );
             let at = format!("tick {tick}");

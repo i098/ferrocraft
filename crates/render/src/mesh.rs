@@ -68,6 +68,8 @@ pub struct Meshes {
     pub vis: [u64; 16],
     /// Bit `sy` is set when section `sy` drew a block (vanilla `!CompiledChunk.isEmpty()`).
     pub drawn: u16,
+    /// Opaque index offset where each section starts, then the end: section `sy` is `sections[sy]..sections[sy + 1]`.
+    pub sections: [u32; 17],
 }
 
 /// The chunk to mesh plus its eight neighbours (when loaded), row by row over `dz` then `dx` in `-1..=1`, skipping the chunk itself.
@@ -291,6 +293,9 @@ pub(crate) fn mesh(
     };
     let quads = |m: &Mesher| m.out.opaque.indices.len() + m.out.water.indices.len();
     for y in 0..HEIGHT as i32 {
+        if y & 15 == 0 {
+            m.out.sections[(y >> 4) as usize] = m.out.opaque.indices.len() as u32;
+        }
         let before = quads(&m);
         for z in 0..16 {
             for x in 0..16 {
@@ -302,6 +307,7 @@ pub(crate) fn mesh(
         }
         m.out.drawn |= u16::from(quads(&m) > before) << (y >> 4);
     }
+    m.out.sections[16] = m.out.opaque.indices.len() as u32;
     let vis = std::array::from_fn(|sy| {
         crate::cull::section_visibility(|x, y, z| {
             m.opaque(hood.block(x as i32, (sy * 16 + y) as i32, z as i32))

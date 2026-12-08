@@ -1,7 +1,7 @@
 //! `BiomeDecorator` and the `BiomeGenBase.decorate` overrides.
 
 #[path = "feature/mod.rs"]
-mod feature;
+pub(super) mod feature;
 
 use self::feature::{
     boulder, cactus, clay, dead_bush, desert_well, disk, double_plant, flower_patch, foliage_noise,

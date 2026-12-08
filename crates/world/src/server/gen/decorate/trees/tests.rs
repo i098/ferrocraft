@@ -73,6 +73,7 @@ fn run(
         chunks: &mut chunks,
         generator,
         temperature,
+        immediate: false,
     };
     let mut r = JavaRandom::new((seed * 7919) as u64);
     let placed = f(&mut a, &mut r, [0, 64, 0]);

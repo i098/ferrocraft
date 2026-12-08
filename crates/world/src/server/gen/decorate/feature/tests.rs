@@ -44,6 +44,7 @@ fn run(ground: i32, seed: u64, f: impl FnOnce(&mut Area, &mut JavaRandom)) -> (S
         chunks: &mut chunks,
         generator: &generator,
         temperature: &temperature,
+        immediate: false,
     };
     let mut r = JavaRandom::new(seed);
     f(&mut a, &mut r);

@@ -2,9 +2,9 @@
 //! (`scheduledUpdatesAreImmediate`): `BlockDynamicLiquid.updateTick`, `BlockStaticLiquid`
 //! neighbour updates, `BlockLiquid.checkForMixing` and sand and gravel that fall.
 //!
-//! shortcut: of the neighbour updates the flow sends, only liquids, sand and gravel react;
-//! plants next to a flow do not drop. Port their `onNeighborBlockChange` if a spring test shows
-//! a difference.
+//! shortcut: of the neighbour updates the flow sends, only liquids, sand, gravel, snow layers,
+//! tall grass, flowers and double plants react. Port more `onNeighborBlockChange` if a spring
+//! test shows a difference.
 
 use super::{down, sides};
 use crate::server::gen::decorate::{
@@ -26,28 +26,32 @@ pub(in crate::server::gen::decorate) fn spring(a: &mut Area, p: [i32; 3], flowin
     if walls == 3 && open == 1 {
         // `onBlockAdded` schedules a tick that runs later, not at once; it is not modelled.
         a.put(p, flowing << 4);
+        a.immediate = true;
         tick(a, p);
+        a.immediate = false;
     }
 }
 
-/// `World.setBlockState`: `onBlockAdded` when the block changes, and the neighbour updates
-/// with flag 1.
+/// `Block.onBlockAdded` of a liquid, sand or gravel while ticks run at once: it runs inside
+/// `Chunk.setBlockState`, so a flow it starts is done before `World.setBlockState` checks the
+/// light of `p`.
+pub(in crate::server::gen::decorate) fn added(a: &mut Area, p: [i32; 3], id: u16) {
+    match id {
+        8 | 10 if !mixes(a, p) => schedule(a, p, id),
+        12 | 13 => schedule(a, p, id),
+        9 | 11 => {
+            mixes(a, p);
+        }
+        _ => {}
+    }
+}
+
+/// `World.setBlockState`, then the neighbour updates with flag 1.
 fn set(a: &mut Area, p: [i32; 3], state: u16, notify: bool) {
-    let old = a.block(p);
-    if old == state || !(0..256).contains(&p[1]) {
+    if a.block(p) == state || !(0..256).contains(&p[1]) {
         return;
     }
     a.put(p, state);
-    if block::id(old) != block::id(state) {
-        match block::id(state) {
-            8 | 10 if !mixes(a, p) => schedule(a, p, block::id(state)),
-            id @ (12 | 13) => schedule(a, p, id),
-            9 | 11 => {
-                mixes(a, p);
-            }
-            _ => {}
-        }
-    }
     if notify {
         let [x, y, z] = p;
         for q in [
@@ -63,7 +67,7 @@ fn set(a: &mut Area, p: [i32; 3], state: u16, notify: bool) {
     }
 }
 
-/// `onNeighborBlockChange` of a liquid or a falling block at `p`.
+/// `onNeighborBlockChange` of a liquid, a falling block, snow or a plant at `p`.
 fn neighbour(a: &mut Area, p: [i32; 3]) {
     let s = a.block(p);
     match block::id(s) {
@@ -76,7 +80,21 @@ fn neighbour(a: &mut Area, p: [i32; 3]) {
             schedule(a, p, flowing);
         }
         id @ (12 | 13) => schedule(a, p, id),
+        // `checkAndDropBlock`: snow and plants without support drop.
+        78 if !crate::server::gen::decorate::snow_base(a, p) => set(a, p, 0, true),
+        31 | 37 | 38 if !super::plant::soil(a, p) => set(a, p, 0, true),
+        175 if !double_plant_stays(a, p, block::meta(s)) => set(a, p, 0, true),
         _ => {}
+    }
+}
+
+/// `BlockDoublePlant.canBlockStay`: a top half needs the bottom below it; a bottom half
+/// needs its top above it and soil below it.
+fn double_plant_stays(a: &Area, [x, y, z]: [i32; 3], meta: u16) -> bool {
+    if meta & 8 != 0 {
+        block::id(a.block([x, y - 1, z])) == 175
+    } else {
+        block::id(a.block([x, y + 1, z])) == 175 && super::plant::soil(a, [x, y, z])
     }
 }
 

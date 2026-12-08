@@ -12,7 +12,7 @@ use crate::server::{
 };
 
 /// `BlockBush.canPlaceBlockOn`: grass, dirt or farmland.
-fn soil(a: &Area, p: [i32; 3]) -> bool {
+pub(super) fn soil(a: &Area, p: [i32; 3]) -> bool {
     matches!(block::id(a.block(down(p))), 2 | 3 | 60)
 }
 

@@ -1,7 +1,8 @@
 //! The block updates that `World.setBlockState` runs on the server while a chunk populates:
 //! `Block.onBlockAdded` of a new block and, for flag 3 writes, `Block.onNeighborBlockChange`
 //! of the six blocks around. Only the blocks that population places and that change in them
-//! are here: torches (`BlockTorch`), rails (`BlockRailBase`) and chests (`BlockChest`).
+//! are here: torches (`BlockTorch`), rails (`BlockRailBase`), chests (`BlockChest`), sand and
+//! gravel, and liquids while a spring ticks at once.
 
 use super::{area::Area, block};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,12 +28,23 @@ pub(super) fn added(a: &mut Area, p: [i32; 3], state: u16) {
         id if is_rail_id(id) => {
             Rail::new(a, p).realign(a, true);
         }
-        12 | 13 => {
-            // `NextTickListEntry.nextTickEntryID`: one count for the whole server.
+        id @ (12 | 13) => {
+            // `NextTickListEntry.nextTickEntryID`: one count for the whole server, taken
+            // also by a tick that runs at once.
             static NEXT: AtomicU64 = AtomicU64::new(0);
-            let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            a.chunk(p[0] >> 4, p[2] >> 4).falls.push((id, p));
+            let tick = NEXT.fetch_add(1, Ordering::Relaxed);
+            if a.immediate {
+                super::decorator::feature::spring::added(a, p, id);
+            } else {
+                // `WorldServer.pendingTickListEntriesHashSet`: a tick for the same block and
+                // place that waits already is not added again.
+                let falls = &mut a.chunk(p[0] >> 4, p[2] >> 4).falls;
+                if !falls.iter().any(|&(_, q, b)| q == p && b == id) {
+                    falls.push((tick, p, id));
+                }
+            }
         }
+        id @ 8..=11 if a.immediate => super::decorator::feature::spring::added(a, p, id),
         _ => {}
     }
 }

@@ -99,13 +99,8 @@ impl Area<'_> {
         if !(0..256).contains(&p[1]) {
             return 0;
         }
-        self.peek(p[0] >> 4, p[2] >> 4).map_or_else(
-            || {
-                eprintln!("MISSREAD {:?}", (p[0] >> 4, p[2] >> 4));
-                0
-            },
-            |c| c.blocks[index(p)],
-        )
+        self.peek(p[0] >> 4, p[2] >> 4)
+            .map_or(0, |c| c.blocks[index(p)])
     }
 
     /// `World.setBlockState`; a write outside `0..256` does nothing.

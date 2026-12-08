@@ -174,6 +174,7 @@ fn live_dragon_and_guardian_move_their_parts() {
             10.0 + 6.0 * t as f32,
             70.0 + 3.0 * (0.3 * f64::from(t)).sin(),
             false,
+            false,
         );
     }
     live.look.dragon = Some(Box::new(dragon.pose(0.5, false)));

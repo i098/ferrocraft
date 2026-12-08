@@ -177,6 +177,7 @@ fn size_meta(meta: &Metadata) -> SizeMeta {
         begging: byte(19),
         carried: short(meta, 16),
         screaming: byte(18),
+        no_ai: byte(15),
         wither_invul: match find(meta, 20) {
             Some(MetaValue::Int(i)) => Some(*i),
             _ => None,

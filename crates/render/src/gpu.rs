@@ -78,6 +78,8 @@ struct ChunkMesh {
     light: Option<crate::light::Light>,
     vis: [u64; 16],
     drawn: u16,
+    /// Opaque index range of each section, see [`crate::mesh::Meshes::sections`].
+    sections: [u32; 17],
 }
 
 /// What a held compass or clock needs to pick another strip frame.
@@ -1102,6 +1104,7 @@ impl Renderer {
             light: m.light,
             vis: m.vis,
             drawn: m.drawn,
+            sections: m.sections,
         };
         self.meshes.insert(done.key, mesh);
         self.chunk_updates += 1;
@@ -2287,10 +2290,27 @@ impl Renderer {
             }
             pass.set_bind_group(0, &self.world_group, &[]);
             pass.set_pipeline(&self.opaque_pipe);
-            self.meshes
-                .values()
-                .filter_map(|m| m.opaque.as_ref())
-                .for_each(|m| draw_mesh(&mut pass, m));
+            // `renderInfos` holds the chunks in flood-fill order, near to far, so the depth test drops hidden fragments.
+            let mut near: Vec<_> = self
+                .meshes
+                .iter()
+                .filter_map(|(k, m)| {
+                    m.opaque
+                        .as_ref()
+                        .map(|g| (chunk_distance(cam.pos, *k), *k, g, &m.sections))
+                })
+                .collect();
+            near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            // `setupTerrain`'s frustum test: a section draws when its box meets the view frustum.
+            let frustum = crate::cull::Frustum::new(cam, w as f32 / h as f32, 1024.0);
+            let in_view = |(cx, cz): (i32, i32), y: [f64; 2]| {
+                let (x, z) = (f64::from(cx) * 16.0, f64::from(cz) * 16.0);
+                frustum.contains([x, y[0], z], [x + 16.0, y[1], z + 16.0])
+            };
+            for (_, k, g, sections) in near {
+                let shown = |sy: usize| in_view(k, [sy as f64 * 16.0, sy as f64 * 16.0 + 16.0]);
+                draw_sections(&mut pass, g, sections, shown);
+            }
             if let Some(m) = &self.entity_mesh {
                 pass.set_pipeline(&self.entity_pipe);
                 pass.set_bind_group(0, &self.entity_group, &[]);
@@ -2394,6 +2414,7 @@ impl Renderer {
             let mut water: Vec<_> = self
                 .meshes
                 .iter()
+                .filter(|(&k, _)| in_view(k, [0.0, HEIGHT as f64]))
                 .filter_map(|(k, m)| m.water.as_ref().map(|g| (chunk_distance(cam.pos, *k), g)))
                 .collect();
             water.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -3207,6 +3228,31 @@ fn draw_mesh<'a>(pass: &mut wgpu::RenderPass<'a>, m: &'a GpuMesh) {
     pass.set_vertex_buffer(0, m.vertices.slice(..));
     pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
     pass.draw_indexed(0..m.count, 0, 0..1);
+}
+
+/// Draws the sections of `m` that `shown` keeps, merging adjacent ones into one call.
+fn draw_sections<'a>(
+    pass: &mut wgpu::RenderPass<'a>,
+    m: &'a GpuMesh,
+    sections: &[u32; 17],
+    shown: impl Fn(usize) -> bool,
+) {
+    pass.set_vertex_buffer(0, m.vertices.slice(..));
+    pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
+    let mut sy = 0;
+    while sy < 16 {
+        if !shown(sy) {
+            sy += 1;
+            continue;
+        }
+        let start = sy;
+        while sy < 16 && shown(sy) {
+            sy += 1;
+        }
+        if sections[sy] > sections[start] {
+            pass.draw_indexed(sections[start]..sections[sy], 0, 0..1);
+        }
+    }
 }
 
 async fn request_device(

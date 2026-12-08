@@ -294,6 +294,7 @@ fn load(area: &mut Area, gen: &Gen, x: i32, z: i32) {
         .collect();
     for (px, pz) in ready {
         if !std::mem::replace(&mut area.chunk(px, pz).populated, true) {
+            area.populate_light(px, pz);
             let mut s = structures.as_ref().map(RefCell::borrow_mut);
             decorate::populate(area, s.as_deref_mut(), *seed, px, pz);
         }
@@ -308,6 +309,8 @@ fn spawn_area(area: &mut Area, gen: &Gen, [sx, sz]: [i32; 2]) {
             load(area, gen, (sx + i) >> 4, (sz + j) >> 4);
         }
     }
+    // Two world ticks run before a new server stops, 1000 scheduled ticks each.
+    area.tick_falls(2000);
 }
 
 /// `WorldServer.createSpawnPosition`: `findBiomePosition(0, 0, 256)` over the 1:4 biomes,
@@ -352,6 +355,7 @@ fn finish(raw: &mut HashMap<(i32, i32), Raw>, gen: &Gen, x: i32, z: i32) -> Colu
             load(&mut area, gen, x + dx, z + dz);
         }
     }
+    area.tick_falls(usize::MAX);
     let sky = sky_light(&area, x, z);
     Column::generated(area.chunk(x, z), &sky)
 }

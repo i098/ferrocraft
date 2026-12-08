@@ -8,6 +8,7 @@ mod block;
 mod decorator;
 mod dungeon;
 mod lakes;
+mod light;
 mod trees;
 
 pub(crate) use self::block::opacity;
@@ -82,16 +83,13 @@ pub(crate) fn populate(
     }
 }
 
-/// `World.canBlockFreezeNoWater`: still water under 0.15 degrees, dark, at a shore.
-fn freezes(a: &Area, p @ [x, y, z]: [i32; 3]) -> bool {
+/// `World.canFreeze(pos)` (no shore check): still water under 0.15 degrees and dark.
+fn freezes(a: &Area, p @ [_, y, _]: [i32; 3]) -> bool {
     let s = a.block(p);
     a.temperature(p) <= 0.15
         && (0..256).contains(&y)
         && (s == WATER || s == 8 << 4)
         && a.block_light(p) < 10
-        && ![[x - 1, y, z], [x + 1, y, z], [x, y, z - 1], [x, y, z + 1]]
-            .iter()
-            .all(|&q| block::material(a.block(q)) == Mat::Water)
 }
 
 /// `World.canSnowAt(pos, true)` with `BlockSnow.canPlaceBlockAt`.

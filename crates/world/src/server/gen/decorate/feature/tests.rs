@@ -34,13 +34,7 @@ fn run(ground: i32, seed: u64, f: impl FnOnce(&mut Area, &mut JavaRandom)) -> (S
             for (i, b) in blocks.iter_mut().enumerate() {
                 *b = base(ground, (i & 255) as i32);
             }
-            let raw = Raw {
-                blocks,
-                biomes: [1; 256],
-                tiles: Vec::new(),
-                entities: Vec::new(),
-                populated: false,
-            };
+            let raw = Raw::from_blocks(blocks, [1; 256]);
             chunks.insert((cx, cz), raw);
         }
     }

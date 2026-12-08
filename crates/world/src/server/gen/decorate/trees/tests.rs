@@ -41,13 +41,8 @@ fn world(scen: u8) -> HashMap<(i32, i32), Raw> {
                     }
                 }
             }
-            let raw = Raw {
-                blocks,
-                biomes: [1; 256],
-                tiles: Vec::new(),
-                entities: Vec::new(),
-                populated: true,
-            };
+            let mut raw = Raw::from_blocks(blocks, [1; 256]);
+            raw.populated = true;
             chunks.insert((cx, cz), raw);
         }
     }
@@ -59,13 +54,8 @@ fn copy(template: &HashMap<(i32, i32), Raw>) -> HashMap<(i32, i32), Raw> {
     template
         .iter()
         .map(|(&k, c)| {
-            let raw = Raw {
-                blocks: c.blocks.clone(),
-                biomes: c.biomes,
-                tiles: Vec::new(),
-                entities: Vec::new(),
-                populated: true,
-            };
+            let mut raw = Raw::from_blocks(c.blocks.clone(), c.biomes);
+            raw.populated = true;
             (k, raw)
         })
         .collect()

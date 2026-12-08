@@ -567,7 +567,7 @@ fn network_tick(world: &mut World, players: &mut Vec<Player>) {
     players.retain_mut(|p| {
         match p
             .send_broken(&broken)
-            .and_then(|()| p.tick(world, seen.len()))
+            .and_then(|()| p.tick(world, &seen))
             .and_then(|()| p.send_collected(&collected))
             .and_then(|()| p.track(world, &moves))
             .and_then(|()| p.sync_others(&seen))

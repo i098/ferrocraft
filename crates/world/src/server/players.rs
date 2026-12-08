@@ -122,8 +122,8 @@ impl Player {
     }
 
     /// Reads what the client sent, then sends what changed. `Err` ends the connection.
-    /// `online` is the count of players in the game, for a status request.
-    pub(super) fn tick(&mut self, world: &mut World, online: usize) -> io::Result<()> {
+    /// `online` is the players in the game, for a status request.
+    pub(super) fn tick(&mut self, world: &mut World, online: &[Seen]) -> io::Result<()> {
         loop {
             match self.rx.try_recv() {
                 Ok(m) if m.is_empty() => return Err(io::ErrorKind::ConnectionAborted.into()),
@@ -147,7 +147,7 @@ impl Player {
         Ok(())
     }
 
-    fn handle(&mut self, frame: &[u8], world: &mut World, online: usize) -> io::Result<()> {
+    fn handle(&mut self, frame: &[u8], world: &mut World, online: &[Seen]) -> io::Result<()> {
         match self.state {
             State::Handshake => {
                 let handshake::Serverbound::Handshake(h) =
@@ -171,12 +171,16 @@ impl Player {
     }
 
     /// `NetHandlerStatusServer`: one response, then the pong closes the connection.
-    fn handle_status(&mut self, frame: &[u8], online: usize) -> io::Result<()> {
+    fn handle_status(&mut self, frame: &[u8], online: &[Seen]) -> io::Result<()> {
         match status::serverbound::Packet::decode(frame).map_err(to_io)? {
             status::serverbound::Packet::Request(_) => {
                 let json = serde_json::json!({
                     "description": self.motd,
-                    "players": {"max": MAX_PLAYERS, "online": online},
+                    "players": {
+                        "max": MAX_PLAYERS,
+                        "online": online.len(),
+                        "sample": others::sample(online),
+                    },
                     "version": {"name": "1.8.9", "protocol": 47},
                 })
                 .to_string();

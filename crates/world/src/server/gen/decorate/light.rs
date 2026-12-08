@@ -226,11 +226,18 @@ impl Area<'_> {
                 }
             }
         }
+        self.light_borders(cx, cz);
+        if self.loaded([x0 + 8, 0, z0 + 8], 16) {
+            self.recheck_gaps(x0, z0);
+        }
+    }
+
+    /// The light of the side of each populated neighbour that faces chunk `cx`, `cz`.
+    fn light_borders(&mut self, cx: i32, cz: i32) {
         for [dx, dz] in SIDES {
             if !self.chunk(cx + dx, cz + dz).populated {
                 continue;
             }
-            // The neighbour's side that faces this chunk.
             for i in 0..16 {
                 let (x, z) = match (dx, dz) {
                     (1, _) => (0, i),
@@ -241,10 +248,10 @@ impl Area<'_> {
                 self.light_at((cx + dx) * 16 + x, (cz + dz) * 16 + z);
             }
         }
-        if !self.loaded([x0 + 8, 0, z0 + 8], 16) {
-            return;
-        }
-        // `Chunk.recheckGaps(false)` with every column marked.
+    }
+
+    /// `Chunk.recheckGaps(false)` with every column of the chunk at `x0`, `z0` marked.
+    fn recheck_gaps(&mut self, x0: i32, z0: i32) {
         for lx in 0..16 {
             for lz in 0..16 {
                 let (x, z) = (x0 + lx, z0 + lz);
@@ -314,7 +321,8 @@ impl Area<'_> {
         if !self.loaded(o, 17) {
             return false;
         }
-        let pack = |[x, y, z]: [i32; 3]| (x - ox + 32) | ((y - oy + 32) << 6) | ((z - oz + 32) << 12);
+        let pack =
+            |[x, y, z]: [i32; 3]| (x - ox + 32) | ((y - oy + 32) << 6) | ((z - oz + 32) << 12);
         let unpack = |v: i32| {
             [
                 (v & 63) - 32 + ox,
@@ -324,34 +332,61 @@ impl Area<'_> {
         };
         let near = |[x, y, z]: [i32; 3]| (x - ox).abs() + (y - oy).abs() + (z - oz).abs() < 17;
         let mut queue: Vec<i32> = Vec::new();
-        let mut i = 0;
         let now = self.light_for(kind, o);
         let found = self.find_light(o, kind);
         if found > now {
             queue.push(133152);
         } else if found < now {
             queue.push(133152 | now << 18);
-            while i < queue.len() {
-                let v = queue[i];
-                i += 1;
-                let q = unpack(v);
-                let l = v >> 18 & 15;
-                if self.light_for(kind, q) != l {
-                    continue;
-                }
-                self.set_light(kind, q, 0);
-                if l > 0 && near(q) {
-                    for d in FACES {
-                        let n = add(q, d);
-                        let k = block::opacity(self.block(n)).max(1);
-                        if self.light_for(kind, n) == l - k && queue.len() < QUEUE {
-                            queue.push(pack(n) | (l - k) << 18);
-                        }
+            self.darken(kind, &mut queue, pack, unpack, near);
+        }
+        self.brighten(kind, queue, pack, unpack, near);
+        true
+    }
+
+    /// The darken pass of `World.checkLightFor`: clears the light that the old value lit and
+    /// leaves the cleared cells in `queue` for the brighten pass.
+    fn darken(
+        &mut self,
+        kind: Kind,
+        queue: &mut Vec<i32>,
+        pack: impl Fn([i32; 3]) -> i32,
+        unpack: impl Fn(i32) -> [i32; 3],
+        near: impl Fn([i32; 3]) -> bool,
+    ) {
+        let mut i = 0;
+        while i < queue.len() {
+            let v = queue[i];
+            i += 1;
+            let q = unpack(v);
+            let l = v >> 18 & 15;
+            if self.light_for(kind, q) != l {
+                continue;
+            }
+            self.set_light(kind, q, 0);
+            if l > 0 && near(q) {
+                for d in FACES {
+                    let n = add(q, d);
+                    let k = block::opacity(self.block(n)).max(1);
+                    if self.light_for(kind, n) == l - k && queue.len() < QUEUE {
+                        queue.push(pack(n) | (l - k) << 18);
                     }
                 }
             }
-            i = 0;
         }
+    }
+
+    /// The brighten pass of `World.checkLightFor`: sets each queued cell to its found light
+    /// and queues the darker neighbours of each cell that got brighter.
+    fn brighten(
+        &mut self,
+        kind: Kind,
+        mut queue: Vec<i32>,
+        pack: impl Fn([i32; 3]) -> i32,
+        unpack: impl Fn(i32) -> [i32; 3],
+        near: impl Fn([i32; 3]) -> bool,
+    ) {
+        let mut i = 0;
         while i < queue.len() {
             let q = unpack(queue[i]);
             i += 1;
@@ -377,7 +412,6 @@ impl Area<'_> {
                 }
             }
         }
-        true
     }
 
     /// The light part of `Chunk.setBlockState` after `new` was put at `p`; `fresh` when the

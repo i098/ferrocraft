@@ -58,96 +58,117 @@ fn overrides(
     pos: [i32; 3],
     nb: &dyn Fn(i32, i32, i32) -> u16,
 ) -> Vec<(String, String)> {
-    let (id, meta) = (state >> 4, state & 15);
-    let side = |d: usize| nb(STEP[d][0], 0, STEP[d][1]);
-    let each_side = |f: &dyn Fn(usize, u16) -> bool| -> Vec<(String, String)> {
-        (0..4)
-            .map(|d| (HORIZONTAL[d].to_owned(), f(d, side(d)).to_string()))
-            .collect()
-    };
-    let copy = |from: u16, names: &[&str]| -> Vec<(String, String)> {
-        names
-            .iter()
-            .map(|n| ((*n).to_owned(), property(from, n).to_owned()))
-            .collect()
-    };
-    let snowy = || {
-        vec![(
-            "snowy".into(),
-            matches!(nb(0, 1, 0) >> 4, 78 | 80).to_string(),
-        )]
-    };
+    let id = state >> 4;
     match id {
-        2 | 110 => snowy(),
-        3 if meta == 2 => snowy(),
+        2 | 3 | 110 => snowy(state, nb),
+        26 | 64 | 71 | 175 | 193..=197 => halves(state, nb),
+        51 => fire(pos, nb),
+        _ => sides(state, nb),
+    }
+}
+
+fn snowy(state: u16, nb: &dyn Fn(i32, i32, i32) -> u16) -> Vec<(String, String)> {
+    if state >> 4 == 3 && state & 15 != 2 {
+        return Vec::new();
+    }
+    let snowy = matches!(nb(0, 1, 0) >> 4, 78 | 80);
+    vec![("snowy".into(), snowy.to_string())]
+}
+
+/// Beds and doors read the other half of the block; a double plant's upper half reads the lower.
+fn halves(state: u16, nb: &dyn Fn(i32, i32, i32) -> u16) -> Vec<(String, String)> {
+    let (id, meta) = (state >> 4, state & 15);
+    match id {
         26 if meta & 8 == 0 => {
             let [dx, dz] = STEP[usize::from(meta & 3)];
-            let head = nb(dx, 0, dz);
-            if head >> 4 == id {
-                copy(head, &["occupied"])
-            } else {
-                Vec::new()
-            }
+            copy_from(id, nb(dx, 0, dz), &["occupied"])
         }
         64 | 71 | 193..=197 => {
-            let (other, names) = if meta & 8 == 0 {
-                (nb(0, 1, 0), ["hinge", "powered"])
+            if meta & 8 == 0 {
+                copy_from(id, nb(0, 1, 0), &["hinge", "powered"])
             } else {
-                (nb(0, -1, 0), ["facing", "open"])
-            };
-            if other >> 4 == id {
-                copy(other, &names)
-            } else {
-                Vec::new()
+                copy_from(id, nb(0, -1, 0), &["facing", "open"])
             }
         }
-        175 if meta & 8 != 0 => {
-            let lower = nb(0, -1, 0);
-            if lower >> 4 == id {
-                copy(lower, &["variant"])
-            } else {
-                Vec::new()
-            }
-        }
-        85 | 113 | 188..=192 => each_side(&|_, s| fence_connects(id, s >> 4)),
-        101 | 102 | 160 => each_side(&|_, s| pane_joins(s >> 4)),
-        104 | 105 => {
-            let fruit = if id == 104 { 86 } else { 103 };
-            // `Plane.HORIZONTAL` order: north, east, south, west.
-            let facing = [2, 3, 0, 1]
-                .into_iter()
-                .find(|&d| side(d) >> 4 == fruit)
-                .map_or("up", |d| HORIZONTAL[d]);
-            vec![("facing".into(), facing.into())]
-        }
-        51 => fire(pos, nb),
+        175 if meta & 8 != 0 => copy_from(id, nb(0, -1, 0), &["variant"]),
+        _ => Vec::new(),
+    }
+}
+
+/// Properties that read the horizontal neighbours, or the variant key.
+fn sides(state: u16, nb: &dyn Fn(i32, i32, i32) -> u16) -> Vec<(String, String)> {
+    let (id, meta) = (state >> 4, state & 15);
+    let side = |d: usize| nb(STEP[d][0], 0, STEP[d][1]);
+    match id {
+        85 | 113 | 188..=192 => each_side(&side, &|_, s| fence_connects(id, s >> 4)),
+        101 | 102 | 160 => each_side(&side, &|_, s| pane_joins(s >> 4)),
+        104 | 105 => stem_facing(id, &side),
         // `BlockTripWire.isConnectedTo`: a hook that faces back, or wire with the same `suspended`.
-        132 => each_side(&|d, s| match s >> 4 {
-            131 => usize::from(s & 3) == (d + 2) % 4,
-            132 => s & 2 == meta & 2,
-            _ => false,
-        }),
+        132 => each_side(&side, &|d, s| tripwire_connects(meta, d, s)),
         131 => vec![("suspended".into(), (!solid_top(nb(0, -1, 0))).to_string())],
         // `BlockRedstoneRepeater.isLocked`: a powered repeater beside it that faces into it. A comparator's output
         // lives in its block entity, which the server never sends, so a client comparator locks nothing.
-        93 | 94 => {
-            let f = usize::from(meta & 3);
-            let locked = [(f + 1) % 4, (f + 3) % 4]
-                .into_iter()
-                .any(|d| side(d) >> 4 == 94 && usize::from(side(d) & 3) == d);
-            vec![("locked".into(), locked.to_string())]
-        }
+        93 | 94 => repeater_locked(meta, &side),
         // Gates, walls, wire, vines, stairs and pot contents: the renderer's variant key is the actual state.
-        _ if super::variants::has_actual_state(id) => variant(state, nb)
-            .map(|(_, key)| {
-                key.split(',')
-                    .filter_map(|p| p.split_once('='))
-                    .map(|(k, v)| (k.to_owned(), v.to_owned()))
-                    .collect()
-            })
-            .unwrap_or_default(),
+        _ if super::variants::has_actual_state(id) => variant_properties(state, nb),
         _ => Vec::new(),
     }
+}
+
+/// One `south/west/north/east` property per side, from `f(direction, neighbour state)`.
+fn each_side(side: &dyn Fn(usize) -> u16, f: &dyn Fn(usize, u16) -> bool) -> Vec<(String, String)> {
+    (0..4)
+        .map(|d| (HORIZONTAL[d].to_owned(), f(d, side(d)).to_string()))
+        .collect()
+}
+
+fn tripwire_connects(meta: u16, d: usize, s: u16) -> bool {
+    match s >> 4 {
+        131 => usize::from(s & 3) == (d + 2) % 4,
+        132 => s & 2 == meta & 2,
+        _ => false,
+    }
+}
+
+fn variant_properties(state: u16, nb: &dyn Fn(i32, i32, i32) -> u16) -> Vec<(String, String)> {
+    variant(state, nb)
+        .map(|(_, key)| {
+            key.split(',')
+                .filter_map(|p| p.split_once('='))
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The `names` properties of `from`, when `from` is the same block as `id` (the other half of a double block).
+fn copy_from(id: u16, from: u16, names: &[&str]) -> Vec<(String, String)> {
+    if from >> 4 != id {
+        return Vec::new();
+    }
+    names
+        .iter()
+        .map(|n| ((*n).to_owned(), property(from, n).to_owned()))
+        .collect()
+}
+
+/// A stem faces the fruit beside it, else `up`.
+fn stem_facing(id: u16, side: &dyn Fn(usize) -> u16) -> Vec<(String, String)> {
+    let fruit = if id == 104 { 86 } else { 103 };
+    // `Plane.HORIZONTAL` order: north, east, south, west.
+    let facing = [2, 3, 0, 1]
+        .into_iter()
+        .find(|&d| side(d) >> 4 == fruit)
+        .map_or("up", |d| HORIZONTAL[d]);
+    vec![("facing".into(), facing.into())]
+}
+
+fn repeater_locked(meta: u16, side: &dyn Fn(usize) -> u16) -> Vec<(String, String)> {
+    let f = usize::from(meta & 3);
+    let locked = [(f + 1) % 4, (f + 3) % 4]
+        .into_iter()
+        .any(|d| side(d) >> 4 == 94 && usize::from(side(d) & 3) == d);
+    vec![("locked".into(), locked.to_string())]
 }
 
 /// `BlockFire.getActualState`: on a solid or burning floor the default state, else the burning sides and the

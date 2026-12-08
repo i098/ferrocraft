@@ -2307,8 +2307,25 @@ impl Renderer {
                 let (x, z) = (f64::from(cx) * 16.0, f64::from(cz) * 16.0);
                 frustum.contains([x, y[0], z], [x + 16.0, y[1], z + 16.0])
             };
-            for (_, k, g, sections) in near {
-                let shown = |sy: usize| in_view(k, [sy as f64 * 16.0, sy as f64 * 16.0 + 16.0]);
+            // `setupTerrain`'s flood fill: sections hidden behind opaque terrain do not draw. The grid covers every
+            // mesh, and the eye section is open on all faces (no `getVisibleFacings`), which only draws more.
+            let eye = [cam.pos[0], cam.pos[2]].map(|v| (v.floor() as i32).div_euclid(16));
+            let reach = self
+                .meshes
+                .keys()
+                .map(|&(x, z)| (x - eye[0]).abs().max((z - eye[1]).abs()))
+                .max()
+                .unwrap_or(0);
+            let visible = crate::cull::visible_sections(
+                cam,
+                &frustum,
+                (eye[0], eye[1]),
+                reach,
+                |_, _, _| 0x3f,
+                |cx, sy, cz| self.section_visibility(cx, sy, cz),
+            );
+            for (_, (cx, cz), g, sections) in near {
+                let shown = |sy: usize| visible.contains(&(cx, sy as i32, cz));
                 draw_sections(&mut pass, g, sections, shown);
             }
             if let Some(m) = &self.entity_mesh {

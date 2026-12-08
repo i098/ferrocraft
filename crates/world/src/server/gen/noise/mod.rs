@@ -115,6 +115,8 @@ impl Generator {
         let noise = self
             .surface_noise
             .grid(f64::from(x0), f64::from(z0), [16, 16], 0.0625);
+        // `topBlock` fields that `genTerrainBlocks` rewrites, by biome object.
+        let mut fields = [None; 256];
         // Vanilla passes the biome and noise of (j, i) with world column (i, j), and the
         // biome writes to primer column (j, i): the swaps cancel for the blocks.
         for i in 0..16 {
@@ -125,11 +127,20 @@ impl Generator {
                     z: z0 + j as i32,
                     noise: noise[j + i * 16],
                 };
-                self.surface
-                    .generate(biomes[j + i * 16], &mut p[..], &mut r, &c);
+                if let Some((owner, top)) =
+                    self.surface
+                        .generate(biomes[j + i * 16], &mut p[..], &mut r, &c)
+                {
+                    fields[usize::from(owner)] = Some(top);
+                }
             }
         }
-        let top = |x: i32, z: i32| surface::top_block(biomes[((z & 15) << 4 | (x & 15)) as usize]);
+        // Each biome of the chunk ran its `genTerrainBlocks` above, so the fields its carvers
+        // read are the ones the last of its columns left.
+        let top = |x: i32, z: i32| {
+            let id = biomes[((z & 15) << 4 | (x & 15)) as usize];
+            fields[usize::from(id)].unwrap_or_else(|| surface::top_block(id))
+        };
         carver::carve(self.seed, cx, cz, &mut p, &top);
         (p, biomes)
     }

@@ -907,6 +907,9 @@ mod oracle {
     /// (`FC_STRUCTURES=0` when the world has structures off). Only chunks whose blocks vanilla
     /// finished are compared: the four populations that write into them ran (`TerrainPopulated`
     /// on the chunk and its -x, -z and -xz neighbours), and the eight neighbours are saved.
+    /// Run it alone (`server::column::oracle::matches_vanilla -- --exact --ignored`): other
+    /// tests of the process populate chunks too and change the biome state that vanilla keeps
+    /// from the game start, such as `WorldGenBigTree.heightLimit`.
     #[test]
     #[ignore = "needs a vanilla world"]
     fn matches_vanilla() {

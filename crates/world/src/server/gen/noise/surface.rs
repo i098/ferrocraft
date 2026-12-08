@@ -39,9 +39,20 @@ fn is_air(b: u16) -> bool {
     b == AIR || b == NULL
 }
 
-/// `biome.topBlock` of `id` as the carvers read it (`BiomeGenBase` constructor values).
+/// `biome.topBlock` of `id` as the carvers read it (`BiomeGenBase` constructor values) before
+/// any `genTerrainBlocks` call rewrites it (see [`Surface::generate`]).
 pub(super) fn top_block(id: u8) -> u16 {
     blocks(base(id)).0
+}
+
+/// The biome object whose `topBlock` field `genTerrainBlocks` of `id` rewrites: hills, mega
+/// taigas and mutated savannas. 161 is a `BiomeGenMutated` that calls the method of 33.
+fn field_owner(id: u8) -> Option<u8> {
+    match id {
+        3 | 20 | 34 | 131 | 162 | 32 | 33 | 160 | 163 | 164 => Some(id),
+        161 => Some(33),
+        _ => None,
+    }
 }
 
 /// The base biome whose `genTerrainBlocks` a `BiomeGenMutated` calls.
@@ -92,8 +103,15 @@ impl Surface {
         }
     }
 
-    /// `biome.genTerrainBlocks(world, rand, primer, x, z, noise)`.
-    pub(super) fn generate(&self, id: u8, p: &mut [u16], r: &mut JavaRandom, c: &Col) {
+    /// `biome.genTerrainBlocks(world, rand, primer, x, z, noise)`; returns the biome object
+    /// whose `topBlock` field it rewrote and the new value, which the carvers then read.
+    pub(super) fn generate(
+        &self,
+        id: u8,
+        p: &mut [u16],
+        r: &mut JavaRandom,
+        c: &Col,
+    ) -> Option<(u8, u16)> {
         let id = base(id);
         let (top, filler) = blocks(id);
         let n = c.noise;
@@ -103,7 +121,10 @@ impl Surface {
             32 | 33 | 160 | 161 if n > -0.95 => (PODZOL, DIRT),
             163 | 164 if n > 1.75 => (STONE, STONE),
             163 | 164 if n > -0.5 => (COARSE_DIRT, DIRT),
-            37..=39 | 165..=167 => return self.mesa.generate(id, p, r, c),
+            37..=39 | 165..=167 => {
+                self.mesa.generate(id, p, r, c);
+                return None;
+            }
             6 => {
                 self.swamp_water(p, c);
                 (top, filler)
@@ -111,6 +132,7 @@ impl Surface {
             _ => (top, filler),
         };
         terrain(p, r, c, top, filler, cold(id));
+        field_owner(id).map(|o| (o, top))
     }
 
     /// `BiomeGenSwamp`: water at y 62 (with lily pads) where its noise is positive.

@@ -4,6 +4,7 @@
 //! are here: torches (`BlockTorch`), rails (`BlockRailBase`) and chests (`BlockChest`).
 
 use super::{area::Area, block};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const TORCH: u16 = 50;
 const CHEST: u16 = 54;
@@ -25,6 +26,12 @@ pub(super) fn added(a: &mut Area, p: [i32; 3], state: u16) {
         }
         id if is_rail_id(id) => {
             Rail::new(a, p).realign(a, true);
+        }
+        12 | 13 => {
+            // `NextTickListEntry.nextTickEntryID`: one count for the whole server.
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            a.chunk(p[0] >> 4, p[2] >> 4).falls.push((id, p));
         }
         _ => {}
     }

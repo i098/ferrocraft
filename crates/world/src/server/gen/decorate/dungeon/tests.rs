@@ -55,16 +55,7 @@ fn chunks(w: &World) -> HashMap<(i32, i32), Raw> {
                 }
             }
             let biomes = std::array::from_fn(|i| (w.biome)(cx * 16 + (i as i32 & 15)));
-            m.insert(
-                (cx, cz),
-                Raw {
-                    blocks,
-                    biomes,
-                    tiles: Vec::new(),
-                    entities: Vec::new(),
-                    populated: false,
-                },
-            );
+            m.insert((cx, cz), Raw::from_blocks(blocks, biomes));
         }
     }
     m

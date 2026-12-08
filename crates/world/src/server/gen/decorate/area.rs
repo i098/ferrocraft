@@ -9,12 +9,13 @@ use super::{
     super::{noise::Generator, structure::Blocks},
     biome,
     block::{self, Mat},
+    light::Kind,
 };
 use crate::server::gen::noise::simplex::Perlin;
 
-/// One generated chunk before it is lit: the primer blocks (`x << 12 | z << 8 | y`, `NULL` as
-/// air already replaced), its biomes (`z << 4 | x`), its tile entities and whether
-/// `populate` ran for it.
+/// One generated chunk: the primer blocks (`x << 12 | z << 8 | y`, `NULL` as air already
+/// replaced), its biomes (`z << 4 | x`), its tile entities, whether `populate` ran for it, and
+/// its vanilla light state (`Chunk.storageArrays`, `heightMap`, sky and block light).
 pub(crate) struct Raw {
     pub(crate) blocks: Box<[u16; 65536]>,
     pub(crate) biomes: [u8; 256],
@@ -22,6 +23,16 @@ pub(crate) struct Raw {
     /// Entities that structures add (villagers, the witch, guardians).
     pub(crate) entities: Vec<Compound>,
     pub(crate) populated: bool,
+    /// Bit `i` set when section `i` exists.
+    pub(super) sections: u16,
+    /// `Chunk.heightMap` (`z << 4 | x`).
+    pub(super) height: [i32; 256],
+    /// `Chunk.heightMapMinimum`: the lowest height map value; a raise does not lift it.
+    pub(super) lowest: i32,
+    /// Sand and gravel with a scheduled tick (`onBlockAdded`), with `NextTickListEntry.tickEntryID`.
+    pub(super) falls: Vec<(u64, [i32; 3])>,
+    pub(super) sky: Box<[u8; 65536]>,
+    pub(super) glow: Box<[u8; 65536]>,
 }
 
 /// The raw chunks of the world. A read or write in a chunk that is not there generates it, as
@@ -41,13 +52,28 @@ impl Raw {
                 *b = 0;
             }
         }
-        Self {
+        Self::from_blocks(blocks, biomes)
+    }
+
+    /// A chunk of `blocks` as `ChunkProviderGenerate.provideChunk` makes it: not populated,
+    /// lit down each column only.
+    pub(crate) fn from_blocks(blocks: Box<[u16; 65536]>, biomes: [u8; 256]) -> Self {
+        let mut raw = Self {
             blocks,
             biomes,
             tiles: Vec::new(),
             entities: Vec::new(),
             populated: false,
-        }
+            sections: 0,
+            height: [0; 256],
+            lowest: i32::MAX,
+            falls: Vec::new(),
+            sky: Box::new([0; 65536]),
+            glow: Box::new([0; 65536]),
+        };
+        raw.fill_sections();
+        raw.sky_map();
+        raw
     }
 }
 
@@ -63,7 +89,7 @@ impl Area<'_> {
             .or_insert_with(|| Raw::new(generator, cx, cz))
     }
 
-    fn peek(&self, cx: i32, cz: i32) -> Option<&Raw> {
+    pub(super) fn peek(&self, cx: i32, cz: i32) -> Option<&Raw> {
         self.chunks.get(&(cx, cz))
     }
 
@@ -73,14 +99,20 @@ impl Area<'_> {
         if !(0..256).contains(&p[1]) {
             return 0;
         }
-        self.peek(p[0] >> 4, p[2] >> 4)
-            .map_or(0, |c| c.blocks[index(p)])
+        self.peek(p[0] >> 4, p[2] >> 4).map_or_else(
+            || {
+                eprintln!("MISSREAD {:?}", (p[0] >> 4, p[2] >> 4));
+                0
+            },
+            |c| c.blocks[index(p)],
+        )
     }
 
     /// `World.setBlockState`; a write outside `0..256` does nothing.
     /// When the block id changes, the old block's tile entity goes, `Block.breakBlock` of
-    /// leaves and logs marks the leaves around for a decay check (`Chunk.setBlockState`) and
-    /// the new block's `onBlockAdded` runs.
+    /// leaves and logs marks the leaves around for a decay check, the chunk height map and
+    /// column light update (`Chunk.setBlockState`), the new block's `onBlockAdded` runs and
+    /// `World.checkLight` runs when the light opacity or emission changed.
     pub(crate) fn put(&mut self, p: [i32; 3], state: u16) {
         if !(0..256).contains(&p[1]) {
             return;
@@ -90,6 +122,11 @@ impl Area<'_> {
         if old >> 4 == state >> 4 {
             return;
         }
+        let fresh = !c.has_section(p[1]);
+        if fresh {
+            c.sections |= 1 << (p[1] >> 4);
+        }
+        let fresh = fresh && p[1] >= c.height[((p[2] & 15) << 4 | (p[0] & 15)) as usize];
         if !c.tiles.is_empty() {
             c.tiles.retain(|t| !at(t, p));
         }
@@ -98,7 +135,12 @@ impl Area<'_> {
             17 | 162 => self.check_decay(p, 4),
             _ => {}
         }
+        self.chunk_light(p, state, fresh);
         super::added::added(self, p, state);
+        if block::opacity(old) != block::opacity(state) || block::light(old) != block::light(state)
+        {
+            self.check_light(p);
+        }
     }
 
     /// `BlockLeaves.breakBlock` (`i` 1) and `BlockLog.breakBlock` (`i` 4): the leaves within `i`
@@ -115,6 +157,44 @@ impl Area<'_> {
                     if block::material(s) == Mat::Foliage && s & 8 == 0 {
                         self.put(q, s | 8);
                     }
+                }
+            }
+        }
+    }
+
+    /// `WorldServer.tickUpdates` on the world ticks after the loads: `BlockFalling.updateTick`
+    /// of the first `cap` sand and gravel ticks that population scheduled, in schedule order
+    /// (vanilla runs 1000 a tick). A block over an open cell drops at once to the floor when
+    /// the chunks within 32 blocks are not all there; else it becomes a falling entity and
+    /// leaves air.
+    /// shortcut: ticks past `cap` are dropped (vanilla keeps them for later ticks), the falling
+    /// entity is not saved and the neighbour updates of the removal are not sent.
+    pub(crate) fn tick_falls(&mut self, cap: usize) {
+        let mut falls: Vec<_> = self
+            .chunks
+            .values_mut()
+            .flat_map(|c| std::mem::take(&mut c.falls))
+            .collect();
+        falls.sort_unstable_by_key(|&(id, _)| id);
+        falls.truncate(cap);
+        let open = |a: &Self, q| {
+            let s = a.block(q);
+            block::id(s) == 51 || matches!(block::material(s), Mat::Air | Mat::Water | Mat::Lava)
+        };
+        for (_, p @ [x, y, z]) in falls {
+            let id = block::id(self.block(p));
+            if !matches!(id, 12 | 13) || !open(self, [x, y - 1, z]) {
+                continue;
+            }
+            let instant = !self.loaded(p, 32);
+            self.put(p, 0);
+            if instant {
+                let mut b = y - 1;
+                while open(self, [x, b, z]) && b > 0 {
+                    b -= 1;
+                }
+                if b > 0 {
+                    self.put([x, b + 1, z], id << 4);
                 }
             }
         }
@@ -139,12 +219,10 @@ impl Area<'_> {
             .map_or(1, |c| c.biomes[((z & 15) << 4 | (x & 15)) as usize])
     }
 
-    /// `World.getHeight(pos).getY()`: one above the top block with a light opacity.
+    /// `World.getHeight(pos).getY()`: the height map, 0 in a chunk that is not there.
     pub(crate) fn height(&self, x: i32, z: i32) -> i32 {
-        (0..256)
-            .rev()
-            .find(|&y| block::opacity(self.block([x, y, z])) != 0)
-            .map_or(0, |y| y + 1)
+        self.peek(x >> 4, z >> 4)
+            .map_or(0, |c| c.height[((z & 15) << 4 | (x & 15)) as usize])
     }
 
     /// `World.getPrecipitationHeight(pos).getY()`: one above the top block that blocks movement
@@ -171,75 +249,9 @@ impl Area<'_> {
             .map_or(0, |y| y + 1)
     }
 
-    /// `World.canSeeSky`: at or above the height map.
-    pub(crate) fn sees_sky(&self, [x, y, z]: [i32; 3]) -> bool {
-        y >= self.height(x, z)
-    }
-
-    /// `World.getLight(pos)`: the stored sky and block light, as plants check it.
-    /// The sky light is 15 where the column is open. Below, it is the column value
-    /// (`Chunk.relightBlock`), and sideways light only where `World.checkLight` could run (the
-    /// chunks within 17 blocks are there).
-    /// shortcut: sky light falls one per block sideways from the nearest open column and block
-    /// light one per block from the nearest emitter, both through walls; port the vanilla light
-    /// engine if a plant or freeze test needs walls.
-    pub(crate) fn light(&self, p: [i32; 3]) -> i32 {
-        if self.sees_sky(p) {
-            return 15;
-        }
-        let column = self.column_light(p);
-        let sky = if self.loaded(p, 17) {
-            self.sky_light(p).max(column)
-        } else {
-            column
-        };
-        sky.max(self.block_light(p))
-    }
-
-    /// `Chunk.relightBlock`: the sky light down the column, less each block's opacity and one
-    /// per block below the first that has one.
-    fn column_light(&self, [x, y, z]: [i32; 3]) -> i32 {
-        let mut l = 15;
-        for b in (y..self.height(x, z)).rev() {
-            let k = block::opacity(self.block([x, b, z]));
-            l -= if k == 0 && l != 15 { 1 } else { k };
-            if l <= 0 {
-                return 0;
-            }
-        }
-        l
-    }
-
-    /// `World.getLightFor(SKY, pos)`: 15 where the column is open (the `dx = dz = 0` case).
-    pub(crate) fn sky_light(&self, [x, y, z]: [i32; 3]) -> i32 {
-        let mut best = 0;
-        for dx in -14i32..=14 {
-            for dz in -14i32..=14 {
-                let d = dx.abs() + dz.abs();
-                if 15 - d > best && y >= self.height(x + dx, z + dz) {
-                    best = 15 - d;
-                }
-            }
-        }
-        best
-    }
-
-    /// The block light at `p` (`EnumSkyBlock.BLOCK`).
-    pub(crate) fn block_light(&self, [x, y, z]: [i32; 3]) -> i32 {
-        let mut best = 0;
-        for dx in -14i32..=14 {
-            for dy in -14i32..=14 {
-                for dz in -14i32..=14 {
-                    let d = dx.abs() + dy.abs() + dz.abs();
-                    if d > 14 || 15 - d <= best {
-                        continue;
-                    }
-                    let l = block::light(self.block([x + dx, y + dy, z + dz]));
-                    best = best.max(l - d);
-                }
-            }
-        }
-        best
+    /// `World.getLightFor(BLOCK, p)`.
+    pub(crate) fn block_light(&self, p: [i32; 3]) -> i32 {
+        self.light_for(Kind::Block, p)
     }
 
     /// `BiomeGenBase.getFloatTemperature(pos)` of the biome at `p`.

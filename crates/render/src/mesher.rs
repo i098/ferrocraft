@@ -1,13 +1,16 @@
 //! Worker threads that mesh chunks off the render thread, as vanilla 1.8.9 `ChunkRenderDispatcher`:
-//! a fixed pool of 2 workers and a bounded number of outstanding tasks. The render thread uploads the results.
+//! a fixed worker pool and a bounded number of outstanding tasks. The render thread uploads the results.
 
 use crate::assets::Atlas;
 use crate::mesh::{mesh, Meshes, Neighborhood};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
-/// `new ChunkRenderWorker` is created twice in `ChunkRenderDispatcher`'s constructor.
-const WORKERS: usize = 2;
+/// Mesh worker threads. Vanilla starts 2; meshing is pure CPU work, so one per core (less the render and server
+/// threads) loads a large render distance many times faster with the same output.
+fn workers() -> usize {
+    std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(2).max(2))
+}
 
 /// Block data of one chunk, shared between the renderer and the jobs that read it.
 pub type SharedBlocks = Arc<Vec<u16>>;
@@ -75,6 +78,8 @@ impl Job {
 pub struct Mesher {
     jobs: Sender<Job>,
     done: Receiver<Done>,
+    /// Worker thread count.
+    pub workers: usize,
 }
 
 impl Mesher {
@@ -82,7 +87,8 @@ impl Mesher {
         let (jobs, job_rx) = channel::<Job>();
         let (done_tx, done) = channel();
         let job_rx = Arc::new(Mutex::new(job_rx));
-        for i in 0..WORKERS {
+        let workers = workers();
+        for i in 0..workers {
             let (job_rx, done_tx, atlas) = (job_rx.clone(), done_tx.clone(), atlas.clone());
             std::thread::Builder::new()
                 .name(format!("Chunk Batcher {i}"))
@@ -97,7 +103,11 @@ impl Mesher {
                 })
                 .expect("spawn chunk mesh worker");
         }
-        Mesher { jobs, done }
+        Mesher {
+            jobs,
+            done,
+            workers,
+        }
     }
 
     pub fn submit(&self, job: Job) {

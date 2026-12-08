@@ -36,7 +36,9 @@ const PARTICLE_SHEET: &str = "textures/particle/particles.png";
 const EXPLOSION_SHEET: &str = "textures/entity/explosion.png";
 const FOOTPRINT_SHEET: &str = "textures/particle/footprint.png";
 /// Outstanding mesh tasks (queued, running or waiting for upload); `ChunkRenderDispatcher.pendingTasks` holds 100.
+/// More workers need more queued tasks to stay busy, so the cap grows with the pool.
 const MAX_PENDING_MESHES: usize = 100;
+const PENDING_MESHES_PER_WORKER: usize = 8;
 /// Time per frame for uploading finished meshes, at least one; vanilla `runTasksUntil` stops at the frame's finish time.
 /// `RenderGlobal.END_SKY_TEXTURES`, relative to `assets/minecraft`.
 const END_SKY_TEXTURE: &str = "textures/environment/end_sky.png";
@@ -988,13 +990,22 @@ impl Renderer {
         self.dirty.extend(AROUND.map(|(dx, dz)| (cx + dx, cz + dz)));
     }
 
-    /// Mesh jobs for the chunks around `near`, nearest first, up to `MAX_PENDING_MESHES` outstanding.
+    /// Mesh jobs for the chunks around `near`, nearest first, up to the outstanding-task cap.
     fn dispatch_meshes(&mut self, near: (i32, i32)) {
+        let cap = MAX_PENDING_MESHES.max(PENDING_MESHES_PER_WORKER * self.mesher.workers);
+        let room = cap.saturating_sub(self.pending.len());
+        if room == 0 {
+            return;
+        }
         let mut keys: Vec<_> = self.dirty.drain().collect();
         keys.retain(|k| self.blocks.contains_key(k));
-        keys.sort_unstable_by_key(|&(x, z)| (x - near.0).pow(2) + (z - near.1).pow(2));
-        let room = MAX_PENDING_MESHES.saturating_sub(self.pending.len());
-        self.dirty.extend(keys.split_off(room.min(keys.len())));
+        let dist = |&(x, z): &(i32, i32)| (x - near.0).pow(2) + (z - near.1).pow(2);
+        // Only the nearest `room` keys are sent, so partition them out instead of sorting the whole set.
+        if keys.len() > room {
+            keys.select_nth_unstable_by_key(room, dist);
+            self.dirty.extend(keys.drain(room..));
+        }
+        keys.sort_unstable_by_key(dist);
         for key in keys {
             let job = self.mesh_job(key);
             self.pending.insert(key, job.generation);

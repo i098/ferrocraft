@@ -2,14 +2,19 @@
 
 use ferrocraft_net_client::{Auth, Session};
 use std::io;
+use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use world::server::Server;
+
+/// A finished login: the session and, for a world, the integrated server.
+type Login = io::Result<(Session, Option<Server>)>;
 
 #[derive(Default)]
 pub enum Link {
     #[default]
     Offline,
     /// A login in progress; dropping the link abandons it.
-    Connecting(Receiver<io::Result<Session>>),
+    Connecting(Receiver<Login>),
     Live(Session),
 }
 
@@ -18,47 +23,61 @@ impl Link {
     pub fn connect(addr: String, username: String, auth: Option<Auth>, brand: String) -> Link {
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let _ = tx.send(Session::connect_with_brand(
-                &addr,
-                &username,
-                auth.as_ref(),
-                &brand,
-            ));
+            let _ = tx.send(
+                Session::connect_with_brand(&addr, &username, auth.as_ref(), &brand)
+                    .map(|s| (s, None)),
+            );
         });
         Link::Connecting(rx)
     }
 
-    /// Log in through a local channel of the integrated server, like [`Link::connect`].
-    pub fn connect_local(
-        local: world::server::LocalChannel,
-        username: String,
-        brand: String,
-    ) -> Link {
+    /// `Minecraft.launchIntegratedServer`: load the world in `dir` (spawn area included) and
+    /// log in through a local channel with `view` as the view distance, like [`Link::connect`],
+    /// so the window keeps drawing while the spawn area generates.
+    pub fn start_world(dir: PathBuf, view: i32, username: String, brand: String) -> Link {
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let _ = tx.send(Session::connect_local(local, &username, &brand));
+            let login = Server::start(dir).and_then(|server| {
+                let session = server
+                    .connect(view)
+                    .and_then(|local| Session::connect_local(local, &username, &brand));
+                match session {
+                    Ok(s) => Ok((s, Some(server))),
+                    Err(e) => {
+                        stop(server);
+                        Err(e)
+                    }
+                }
+            });
+            // A cancelled login dropped the receiver: save and stop the server it started.
+            if let Err(std::sync::mpsc::SendError(Ok((_, Some(server))))) = tx.send(login) {
+                stop(server);
+            }
         });
         Link::Connecting(rx)
     }
 
-    /// Moves a finished login to `Live`. Returns the login error, once.
-    pub fn poll_login(&mut self) -> Option<io::Error> {
+    /// Moves a finished login to `Live`. Returns, once, the integrated server of the login
+    /// (`Ok(None)` for a remote server) or the login error.
+    pub fn poll_login(&mut self) -> Option<io::Result<Option<Server>>> {
         let Link::Connecting(rx) = self else {
             return None;
         };
         match rx.try_recv() {
-            Ok(Ok(s)) => *self = Link::Live(s),
+            Ok(Ok((s, server))) => {
+                *self = Link::Live(s);
+                Some(Ok(server))
+            }
             Ok(Err(e)) => {
                 *self = Link::Offline;
-                return Some(e);
+                Some(Err(e))
             }
-            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => {
                 *self = Link::Offline;
-                return Some(io::Error::other("login thread ended"));
+                Some(Err(io::Error::other("login thread ended")))
             }
         }
-        None
     }
 
     pub fn session(&mut self) -> Option<&mut Session> {
@@ -66,5 +85,12 @@ impl Link {
             Link::Live(s) => Some(s),
             _ => None,
         }
+    }
+}
+
+/// `IntegratedServer.initiateShutdown` for a server no one plays on.
+fn stop(server: Server) {
+    if let Err(e) = server.stop() {
+        crate::log::line(&format!("Couldn't save the world: {e}"));
     }
 }

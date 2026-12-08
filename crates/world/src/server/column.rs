@@ -3,7 +3,6 @@
 
 use std::{
     cell::{OnceCell, RefCell},
-    collections::HashMap,
     io,
 };
 
@@ -17,7 +16,7 @@ use super::{
     gen::{
         decorate::{
             self,
-            area::{Area, Raw},
+            area::{Area, ChunkMap, Raw},
         },
         noise::{simplex::Perlin, Generator},
         structure::Structures,
@@ -67,8 +66,8 @@ type Gen = (Generator, i64, Perlin, Option<RefCell<Structures>>);
 #[derive(Default)]
 pub(super) struct Generated {
     generator: OnceCell<Option<Gen>>,
-    raw: RefCell<HashMap<(i32, i32), Raw>>,
-    chunks: RefCell<HashMap<(i32, i32), Column>>,
+    raw: RefCell<ChunkMap<Raw>>,
+    chunks: RefCell<ChunkMap<Column>>,
 }
 
 fn bytes(c: &Compound, key: &str, len: usize) -> io::Result<Vec<u8>> {
@@ -343,7 +342,7 @@ fn spawn(area: &mut Area, gen: &Gen) -> (i32, i32) {
 
 /// The finished chunk `x`, `z`: its 3x3 chunks load in vanilla's `PlayerManager` order (x, then
 /// z), which runs the four populations that write into it, then the chunk is lit.
-fn finish(raw: &mut HashMap<(i32, i32), Raw>, gen: &Gen, x: i32, z: i32) -> Column {
+fn finish(raw: &mut ChunkMap<Raw>, gen: &Gen, x: i32, z: i32) -> Column {
     let (generator, _, temperature, _) = gen;
     let mut area = Area {
         chunks: raw,
@@ -807,6 +806,7 @@ mod tests {
 #[cfg(test)]
 mod oracle {
     use super::*;
+    use std::collections::HashMap;
 
     /// The saved chunks of the vanilla world in `dir`, with their `TerrainPopulated` flag.
     fn vanilla(dir: &str) -> HashMap<(i32, i32), (Column, bool)> {
@@ -863,7 +863,7 @@ mod oracle {
     /// Vanilla's load order: `MinecraftServer.initialWorldChunkLoad` (x, then z, every 16
     /// blocks to 192 around the spawn), then the view square of the player at the position
     /// saved in `playerdata` (`PlayerManager.updatePlayer`, x then z), as after a `/tp`.
-    fn replay(dir: &str, gen: &Gen, raw: &mut HashMap<(i32, i32), Raw>) {
+    fn replay(dir: &str, gen: &Gen, raw: &mut ChunkMap<Raw>) {
         let level = nbt(format!("{dir}/level.dat").as_ref());
         let Some(Tag::Compound(data)) = get(&level.root, "Data") else {
             panic!("level.dat: no Data");
@@ -937,7 +937,7 @@ mod oracle {
             temperature,
             structures,
         );
-        let mut raw = HashMap::new();
+        let mut raw = ChunkMap::default();
         replay(&dir, &gen, &mut raw);
         let (mut same, mut all, mut lit) = (0u64, 0u64, 0u64);
         let mut keys: Vec<_> = vanilla.keys().copied().collect();

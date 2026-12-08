@@ -1,12 +1,10 @@
 //! Features against values from vanilla 1.8.9 (`/tmp/fc-w1082/Decorator/H.java` on the
 //! named server jar, a `World` with a map of set blocks over a flat base).
 
-use std::collections::HashMap;
-
 use super::{flower_patch, ore};
 use crate::server::{
     gen::{
-        decorate::area::{Area, Raw},
+        decorate::area::{Area, ChunkMap, Raw},
         noise::{simplex::Perlin, Generator},
         WorldType,
     },
@@ -27,7 +25,7 @@ fn base(ground: i32, y: i32) -> u16 {
 /// Runs `f` in a 3x3 chunk world around the origin and returns the changed blocks as
 /// vanilla's `x,y,z,state;` list (sorted as strings), and the next `nextInt(1000)`.
 fn run(ground: i32, seed: u64, f: impl FnOnce(&mut Area, &mut JavaRandom)) -> (String, i32) {
-    let mut chunks = HashMap::new();
+    let mut chunks = ChunkMap::default();
     for cx in -1..=1 {
         for cz in -1..=1 {
             let mut blocks = Box::new([0u16; 65536]);

@@ -1,12 +1,11 @@
 //! Lakes and a dungeon in flat test worlds against the 1.8.9 server (`/tmp/fc-w1082/LakesDungeons/H.java`
 //! runs `WorldGenLakes` and `WorldGenDungeons` on the same worlds: sky light 15 at or above the
 //! height map, else 0; no block light).
-use std::collections::HashMap;
 
 use ferrocraft_protocol::nbt::{Compound, Tag};
 
 use super::super::{
-    area::{Area, Raw},
+    area::{Area, ChunkMap, Raw},
     lakes::lake,
 };
 use super::{dungeon, spawner, tile_base};
@@ -41,8 +40,8 @@ const DUNGEON_WORLD: World = World {
     biome: |_| 1,
 };
 
-fn chunks(w: &World) -> HashMap<(i32, i32), Raw> {
-    let mut m = HashMap::new();
+fn chunks(w: &World) -> ChunkMap<Raw> {
+    let mut m = ChunkMap::default();
     for cx in -1..=1 {
         for cz in -1..=1 {
             let mut blocks = Box::new([0u16; 65536]);
@@ -62,7 +61,7 @@ fn chunks(w: &World) -> HashMap<(i32, i32), Raw> {
 }
 
 /// FNV-1a over the sorted (x, y, z, state) of every changed block, and their count.
-fn changes(w: &World, m: &HashMap<(i32, i32), Raw>) -> (usize, i64) {
+fn changes(w: &World, m: &ChunkMap<Raw>) -> (usize, i64) {
     let mut l = Vec::new();
     for (&(cx, cz), c) in m {
         for (i, &s) in c.blocks.iter().enumerate() {
@@ -84,7 +83,7 @@ fn changes(w: &World, m: &HashMap<(i32, i32), Raw>) -> (usize, i64) {
     (l.len(), h)
 }
 
-fn run(w: &World, f: impl FnOnce(&mut Area) -> bool) -> (bool, HashMap<(i32, i32), Raw>) {
+fn run(w: &World, f: impl FnOnce(&mut Area) -> bool) -> (bool, ChunkMap<Raw>) {
     let generator = Generator::new(0, WorldType::Default);
     let temperature = Perlin::new(&mut JavaRandom::new(1234), 1);
     let mut m = chunks(w);

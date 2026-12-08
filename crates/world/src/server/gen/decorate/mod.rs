@@ -93,10 +93,15 @@ fn freezes(a: &Area, p @ [_, y, _]: [i32; 3]) -> bool {
 }
 
 /// `World.canSnowAt(pos, true)` with `BlockSnow.canPlaceBlockAt`.
-fn snows(a: &Area, p @ [x, y, z]: [i32; 3]) -> bool {
+fn snows(a: &Area, p @ [_, y, _]: [i32; 3]) -> bool {
     if a.temperature(p) > 0.15 || !(0..256).contains(&y) || !a.air(p) || a.block_light(p) >= 10 {
         return false;
     }
+    snow_base(a, p)
+}
+
+/// `BlockSnow.canPlaceBlockAt`: the block below `p` holds snow.
+pub(super) fn snow_base(a: &Area, [x, y, z]: [i32; 3]) -> bool {
     let below = a.block([x, y - 1, z]);
     match block::id(below) {
         79 | 174 => false,

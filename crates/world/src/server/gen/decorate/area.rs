@@ -29,8 +29,9 @@ pub(crate) struct Raw {
     pub(super) height: [i32; 256],
     /// `Chunk.heightMapMinimum`: the lowest height map value; a raise does not lift it.
     pub(super) lowest: i32,
-    /// Sand and gravel with a scheduled tick (`onBlockAdded`), with `NextTickListEntry.tickEntryID`.
-    pub(super) falls: Vec<(u64, [i32; 3])>,
+    /// Sand and gravel with a scheduled tick (`onBlockAdded`): `NextTickListEntry.tickEntryID`,
+    /// the position and the block id.
+    pub(super) falls: Vec<(u64, [i32; 3], u16)>,
     pub(super) sky: Box<[u8; 65536]>,
     pub(super) glow: Box<[u8; 65536]>,
 }
@@ -42,6 +43,8 @@ pub(crate) struct Area<'a> {
     pub(crate) generator: &'a Generator,
     /// `BiomeGenBase.temperatureNoise`.
     pub(crate) temperature: &'a Perlin,
+    /// `World.scheduledUpdatesAreImmediate`: a spring's `forceBlockUpdateTick` runs.
+    pub(crate) immediate: bool,
 }
 
 impl Raw {
@@ -170,15 +173,14 @@ impl Area<'_> {
             .values_mut()
             .flat_map(|c| std::mem::take(&mut c.falls))
             .collect();
-        falls.sort_unstable_by_key(|&(id, _)| id);
+        falls.sort_unstable_by_key(|&(tick, ..)| tick);
         falls.truncate(cap);
         let open = |a: &Self, q| {
             let s = a.block(q);
             block::id(s) == 51 || matches!(block::material(s), Mat::Air | Mat::Water | Mat::Lava)
         };
-        for (_, p @ [x, y, z]) in falls {
-            let id = block::id(self.block(p));
-            if !matches!(id, 12 | 13) || !open(self, [x, y - 1, z]) {
+        for (_, p @ [x, y, z], id) in falls {
+            if block::id(self.block(p)) != id || !open(self, [x, y - 1, z]) {
                 continue;
             }
             let instant = !self.loaded(p, 32);

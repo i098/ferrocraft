@@ -349,6 +349,7 @@ fn finish(raw: &mut HashMap<(i32, i32), Raw>, gen: &Gen, x: i32, z: i32) -> Colu
         chunks: raw,
         generator,
         temperature,
+        immediate: false,
     };
     for dx in -1..=1 {
         for dz in -1..=1 {
@@ -516,6 +517,7 @@ impl World {
                     chunks: &mut g.raw.borrow_mut(),
                     generator: &gen.0,
                     temperature: &gen.2,
+                    immediate: false,
                 };
                 let spawn = [self.info.int("SpawnX"), self.info.int("SpawnZ")];
                 spawn_area(&mut area, &gen, spawn);
@@ -537,6 +539,7 @@ impl World {
             chunks: self.generated.raw.get_mut(),
             generator: &gen.0,
             temperature: &gen.2,
+            immediate: false,
         };
         let (x, z) = spawn(&mut area, &gen);
         spawn_area(&mut area, &gen, [x, z]);
@@ -559,6 +562,7 @@ impl World {
             chunks: &mut raw,
             generator: &gen.0,
             temperature: &gen.2,
+            immediate: false,
         };
         for &(x, z) in chunks {
             let stored = self.region(x, z).is_some_and(|r| {
@@ -878,6 +882,7 @@ mod oracle {
             chunks: raw,
             generator: &gen.0,
             temperature: &gen.2,
+            immediate: false,
         };
         let (sx, sz) = (int("SpawnX"), int("SpawnZ"));
         assert_eq!(spawn(&mut area, gen), (sx, sz), "spawn search");

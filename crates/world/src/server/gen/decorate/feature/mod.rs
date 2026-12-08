@@ -5,7 +5,7 @@ mod flower;
 mod ice;
 mod ore;
 mod plant;
-mod spring;
+pub(in crate::server::gen::decorate) mod spring;
 #[cfg(test)]
 mod tests;
 

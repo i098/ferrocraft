@@ -92,6 +92,7 @@ fn run(w: &World, f: impl FnOnce(&mut Area) -> bool) -> (bool, HashMap<(i32, i32
         chunks: &mut m,
         generator: &generator,
         temperature: &temperature,
+        immediate: false,
     };
     let ok = f(&mut a);
     (ok, m)

@@ -7,8 +7,9 @@ use super::{
 
 const DONE: i32 = 0;
 const TEXTURE: &str = "textures/entity/sign.png";
-/// `wall_sign`; any other block is drawn as the `standing_sign`, with its post.
-const WALL_SIGN: u16 = 68;
+/// `standing_sign`; `GuiEditSign` draws any other block (also air, when `S36` comes before
+/// the block change, as it does after a placement) as a wall sign: no post, 0.3125 lower.
+const STANDING_SIGN: u16 = 63;
 /// Widest line `keyTyped` accepts, in font units.
 const MAX_WIDTH: i32 = 90;
 /// GUI units per model pixel: the GUI scale 93.75 times `ModelSign`'s 0.6666667 and 1/16.
@@ -32,7 +33,7 @@ impl EditSign {
     pub fn new(pos: [i32; 3], state: u16) -> EditSign {
         EditSign {
             pos,
-            wall: state >> 4 == WALL_SIGN,
+            wall: state >> 4 != STANDING_SIGN,
             lines: Default::default(),
             line: 0,
             counter: 0,
@@ -66,8 +67,9 @@ impl EditSign {
     /// The sign as `TileEntitySignRenderer` draws it in the GUI: a front view, no depth.
     fn draw_sign(&self, c: &mut dyn Canvas, cx: f32) {
         // Origin of the model: the GUI's translate plus the renderer's, in GUI units.
+        // Both `GuiEditSign` branches translate by -1.0625; the wall renderer adds -0.3125.
         let origin = if self.wall {
-            (0.7625 + 0.25 + 0.3125) * 93.75
+            (1.0625 + 0.25 + 0.3125) * 93.75
         } else {
             (1.0625 + 0.25) * 93.75
         };

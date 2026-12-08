@@ -55,6 +55,7 @@ pub use entity::{
 pub use entity::{hanging, item, leash, vehicle};
 pub use gpu::{view_proj, Renderer};
 pub use gpu_info::GpuInfo;
+pub use models::debug_state::actual_properties;
 pub use particles::{Kind as ParticleKind, Particles, Quads as ParticleQuads};
 pub use post::SHADERS;
 pub use weather::{rain_particles, stops_rain, RainClock, WeatherSound};

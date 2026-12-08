@@ -182,7 +182,7 @@ fn spaced(v: u64) -> String {
     format!(" {v}")
 }
 
-/// `getDebugInfoRight` without the block state lines.
+/// `getDebugInfoRight` up to the block state lines (`block_lines`).
 pub fn right_lines(r: &RightInfo) -> Vec<String> {
     let mb = |b: u64| b / 1024 / 1024;
     let max = r.max.max(1);
@@ -206,6 +206,22 @@ pub fn right_lines(r: &RightInfo) -> Vec<String> {
         r.renderer.clone(),
         r.version.clone(),
     ]
+}
+
+/// The block state lines: an empty line, the registry name and `name: value` per property, booleans in green or red.
+pub fn block_lines(state: u16, props: &[(&str, String)]) -> Vec<String> {
+    // The renderer's flower pot with contents (id 255) is a `flower_pot`.
+    let id = if state >> 4 == 255 { 140 } else { state >> 4 };
+    let Some(name) = crate::screens::flat_info::BLOCKS.get(usize::from(id)) else {
+        return Vec::new();
+    };
+    let mut lines = vec![String::new(), format!("minecraft:{name}")];
+    lines.extend(props.iter().map(|(k, v)| match v.as_str() {
+        "true" => format!("{k}: \u{a7}a{v}"),
+        "false" => format!("{k}: \u{a7}c{v}"),
+        _ => format!("{k}: {v}"),
+    }));
+    lines
 }
 
 #[cfg(test)]

@@ -3,8 +3,8 @@
 use super::App;
 use gui::debug::{left_lines, DebugInfo};
 use gui::debug_data::{
-    biome_name, entities_line, fps_line, light_line, local_difficulty_line, renders_line,
-    right_lines, FpsInfo, RightInfo,
+    biome_name, block_lines, entities_line, fps_line, light_line, local_difficulty_line,
+    renders_line, right_lines, FpsInfo, RightInfo,
 };
 use render::{cull, cull::Frustum, Camera, EntityDraw};
 use std::collections::HashSet;
@@ -34,6 +34,7 @@ impl App {
         let [x, y, z] = p.pos.map(|v| v.floor() as i32);
         let total = self.game.entities.len() + 1;
         let (sections, rendered) = self.visible_view(cam, (x >> 4, z >> 4), draws);
+        let looking_at = self.debug_looking_at(frac);
         let left = left_lines(&DebugInfo {
             fps_line: self.debug_fps(),
             renders: self.debug_renders(&sections),
@@ -48,10 +49,10 @@ impl App {
             yaw: p.yaw,
             pitch: self.game.pitch,
             loaded_extra: self.debug_location(x, y, z),
-            looking_at: self.debug_looking_at(frac),
+            looking_at,
             reduced: self.reduced_debug(),
         });
-        Some((left, self.debug_right()))
+        Some((left, self.debug_right(looking_at)))
     }
 
     fn debug_fps(&self) -> String {
@@ -153,12 +154,12 @@ impl App {
         ]
     }
 
-    /// `getDebugInfoRight` without the block state lines of the block under the crosshair.
-    fn debug_right(&self) -> Vec<String> {
+    /// `getDebugInfoRight`, with the block state lines of `looking_at` unless the server reduces debug info.
+    fn debug_right(&self, looking_at: Option<[i32; 3]>) -> Vec<String> {
         let (max, total, used) = process_memory();
         let gpu = self.renderer.as_ref().map(|r| r.gpu_info().clone());
         let gpu = gpu.unwrap_or_default();
-        right_lines(&RightInfo {
+        let mut lines = right_lines(&RightInfo {
             rust: env!("FC_RUSTC_VERSION").to_owned(),
             bits: usize::BITS,
             max,
@@ -169,7 +170,16 @@ impl App {
             vendor: gpu.vendor,
             renderer: gpu.renderer,
             version: gpu.version,
-        })
+        });
+        if let (Some([x, y, z]), false) = (looking_at, self.reduced_debug()) {
+            let store = &self.game.store;
+            let state = store.get_block(x, y, z);
+            let props = render::actual_properties(state, [x, y, z], &|dx, dy, dz| {
+                store.get_block(x + dx, y + dy, z + dz)
+            });
+            lines.extend(block_lines(state, &props));
+        }
+        lines
     }
 }
 

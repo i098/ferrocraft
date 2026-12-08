@@ -3,7 +3,7 @@
 use super::achievements::java_hash;
 
 /// `Block.blockRegistry` of 1.8.9: the registry name of each block id, from `Block.registerBlocks`.
-const BLOCKS: [&str; 198] = [
+pub(crate) const BLOCKS: [&str; 198] = [
     "air",
     "stone",
     "grass",

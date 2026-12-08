@@ -12,7 +12,7 @@ mod create_world;
 mod customize_world;
 mod death;
 mod disconnect;
-mod flat_info;
+pub(crate) mod flat_info;
 mod flat_world;
 mod language;
 mod link;

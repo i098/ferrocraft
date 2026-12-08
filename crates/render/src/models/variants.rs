@@ -377,6 +377,11 @@ const STAIR_IDS: [u16; 13] = [
     53, 67, 108, 109, 114, 128, 134, 135, 136, 156, 163, 164, 180,
 ];
 
+/// Blocks whose `getActualState` the variant key already holds: gates, walls, wire, vines, stairs and pots.
+pub(super) fn has_actual_state(id: u16) -> bool {
+    matches!(id, 107 | 183..=187 | 139 | 55 | 106 | 140 | 255) || is_stairs(id)
+}
+
 fn is_stairs(id: u16) -> bool {
     STAIR_IDS.contains(&id)
 }

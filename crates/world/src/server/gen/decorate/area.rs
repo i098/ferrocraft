@@ -1,7 +1,10 @@
 //! The world view of population: the raw generated chunks around the populated one, with the
 //! `World` queries that vanilla 1.8.9 features read.
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    hash::{BuildHasherDefault, Hasher},
+};
 
 use ferrocraft_protocol::nbt::{Compound, Tag};
 
@@ -12,6 +15,35 @@ use super::{
     light::Kind,
 };
 use crate::server::gen::noise::simplex::Perlin;
+
+/// A map keyed by chunk coordinates. Population and light read it for each block, so it uses
+/// [`ChunkHash`] and not SipHash.
+pub(crate) type ChunkMap<V> = HashMap<(i32, i32), V, BuildHasherDefault<ChunkHash>>;
+
+/// The FxHash step (rotate, xor, multiply) for chunk keys: they come from the game, not from a
+/// peer, so they need no protection against chosen collisions.
+#[derive(Default)]
+pub(crate) struct ChunkHash(u64);
+
+impl Hasher for ChunkHash {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(u64::from(b));
+        }
+    }
+
+    fn write_i32(&mut self, v: i32) {
+        self.write_u64(u64::from(v as u32));
+    }
+
+    fn write_u64(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
 
 /// One generated chunk: the primer blocks (`x << 12 | z << 8 | y`, `NULL` as air already
 /// replaced), its biomes (`z << 4 | x`), its tile entities, whether `populate` ran for it, and
@@ -39,7 +71,7 @@ pub(crate) struct Raw {
 /// The raw chunks of the world. A read or write in a chunk that is not there generates it, as
 /// `World.getChunkFromChunkCoords` does (vanilla can then also populate it; this does not).
 pub(crate) struct Area<'a> {
-    pub(crate) chunks: &'a mut HashMap<(i32, i32), Raw>,
+    pub(crate) chunks: &'a mut ChunkMap<Raw>,
     pub(crate) generator: &'a Generator,
     /// `BiomeGenBase.temperatureNoise`.
     pub(crate) temperature: &'a Perlin,

@@ -1,12 +1,10 @@
 //! Trees against the vanilla 1.8.9 server: each feature runs with `new Random(seed * 7919)`
 //! at (0, 64, 0) on dirt with grass at y 63.
 
-use std::collections::HashMap;
-
 use super::{big, Tree};
 use crate::server::{
     gen::{
-        decorate::area::{Area, Raw},
+        decorate::area::{Area, ChunkMap, Raw},
         noise::{simplex::Perlin, Generator},
         WorldType,
     },
@@ -28,8 +26,8 @@ fn base([x, y, z]: [i32; 3], scen: u8) -> u16 {
     }
 }
 
-fn world(scen: u8) -> HashMap<(i32, i32), Raw> {
-    let mut chunks = HashMap::new();
+fn world(scen: u8) -> ChunkMap<Raw> {
+    let mut chunks = ChunkMap::default();
     for cx in -2..2 {
         for cz in -2..2 {
             let mut blocks = Box::new([0u16; 65536]);
@@ -50,7 +48,7 @@ fn world(scen: u8) -> HashMap<(i32, i32), Raw> {
 }
 
 /// A copy of the harness world, for one run.
-fn copy(template: &HashMap<(i32, i32), Raw>) -> HashMap<(i32, i32), Raw> {
+fn copy(template: &ChunkMap<Raw>) -> ChunkMap<Raw> {
     template
         .iter()
         .map(|(&k, c)| {
@@ -64,7 +62,7 @@ fn copy(template: &HashMap<(i32, i32), Raw>) -> HashMap<(i32, i32), Raw> {
 /// Runs `f` like the harness and returns `(placed, rand after, changed blocks)`.
 fn run(
     (generator, temperature): (&Generator, &Perlin),
-    template: &HashMap<(i32, i32), Raw>,
+    template: &ChunkMap<Raw>,
     seed: i64,
     f: impl FnOnce(&mut Area, &mut JavaRandom, [i32; 3]) -> bool,
 ) -> (bool, i32, String) {

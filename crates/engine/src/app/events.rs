@@ -194,25 +194,15 @@ impl App {
     }
 
     /// `Minecraft.launchIntegratedServer`: load the world on the server thread, then log in
-    /// through a local channel with the render distance as the server's view distance.
+    /// through a local channel with the render distance as the server's view distance. Both
+    /// run off the render loop; `pump_network` takes the server when the login ends.
     fn play_world(&mut self, folder: &str) {
         self.reset_for_login();
         let dir = self.args.game_dir.join("saves").join(folder);
         let view = self.ui.settings.render_distance;
-        let started = world::server::Server::start(dir).and_then(|s| Ok((s.connect(view)?, s)));
-        match started {
-            Ok((local, server)) => {
-                self.integrated = Some(server);
-                self.server.clear();
-                self.pack_mode = None;
-                self.link = Link::connect_local(local, self.args.username.clone(), self.brand());
-            }
-            Err(e) => {
-                let m = metrics!(self);
-                let q = self.ui.connect_failed(&m, &e.to_string());
-                self.run_effects(q);
-            }
-        }
+        self.server.clear();
+        self.pack_mode = None;
+        self.link = Link::start_world(dir, view, self.args.username.clone(), self.brand());
     }
 
     /// `IntegratedServer.initiateShutdown`: stop the loop and save the world.
@@ -350,11 +340,15 @@ impl App {
     }
 
     pub(super) fn pump_network(&mut self) {
-        if let Some(e) = self.link.poll_login() {
-            self.stop_integrated();
-            let m = metrics!(self);
-            let q = self.ui.connect_failed(&m, &e.to_string());
-            self.run_effects(q);
+        match self.link.poll_login() {
+            Some(Ok(server)) => self.integrated = server,
+            Some(Err(e)) => {
+                self.stop_integrated();
+                let m = metrics!(self);
+                let q = self.ui.connect_failed(&m, &e.to_string());
+                self.run_effects(q);
+            }
+            None => {}
         }
         let events = self.link.session().map(|s| s.poll()).unwrap_or_default();
         let mut dirty = Dirty::new();

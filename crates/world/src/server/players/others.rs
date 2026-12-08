@@ -10,6 +10,16 @@ use ferrocraft_protocol::{
 
 use super::{Player, State};
 
+/// `MinecraftServer.tick`: the `players.sample` of a status response, at most 12 profiles.
+// shortcut: vanilla shuffles a random window of the list; with `MAX_PLAYERS` at 8 every player
+// fits, so only the order differs. Add the shuffle if the order matters.
+pub(in crate::server) fn sample(all: &[Seen]) -> Vec<serde_json::Value> {
+    all.iter()
+        .take(12)
+        .map(|s| serde_json::json!({"id": super::join::uuid_string(s.uuid), "name": s.name}))
+        .collect()
+}
+
 /// What the other clients see of one player.
 #[derive(Clone, PartialEq)]
 pub(in crate::server) struct Seen {

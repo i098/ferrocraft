@@ -39,12 +39,13 @@ const FOOTPRINT_SHEET: &str = "textures/particle/footprint.png";
 /// More workers need more queued tasks to stay busy, so the cap grows with the pool.
 const MAX_PENDING_MESHES: usize = 100;
 const PENDING_MESHES_PER_WORKER: usize = 8;
-/// Time per frame for uploading finished meshes, at least one; vanilla `runTasksUntil` stops at the frame's finish time.
 /// `RenderGlobal.END_SKY_TEXTURES`, relative to `assets/minecraft`.
 const END_SKY_TEXTURE: &str = "textures/environment/end_sky.png";
 
 /// Chunks whose translucent quads are sorted again each time the camera moves a block (`RenderGlobal`).
 const RESORTED_CHUNKS: usize = 15;
+/// Least time per frame for uploading finished meshes, at least one; vanilla `runTasksUntil` stops at the frame's
+/// finish time. Slow frames get a quarter of the last frame, so a large render distance still loads quickly.
 const UPLOAD_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);
 
 #[repr(C)]
@@ -287,6 +288,8 @@ pub struct Renderer {
     mesher: Mesher,
     /// Chunks to remesh on the workers.
     dirty: HashSet<(i32, i32)>,
+    /// Start of the last mesh flush, for the frame time that sizes the upload budget.
+    last_flush: std::time::Instant,
     smooth_lighting: bool,
     fancy_graphics: bool,
     /// Chunks to remesh on the render thread this frame (a block changed in them), as vanilla `rebuildSync`.
@@ -631,6 +634,7 @@ impl Renderer {
             sort_pos: [0.0; 3],
             gpu: Default::default(),
             dirty: HashSet::new(),
+            last_flush: std::time::Instant::now(),
             smooth_lighting: true,
             fancy_graphics: true,
             urgent: HashSet::new(),
@@ -1053,6 +1057,8 @@ impl Renderer {
         );
         let wait = matches!(self.target, Target::Offscreen { .. });
         let start = std::time::Instant::now();
+        let budget = UPLOAD_BUDGET.max((start - self.last_flush) / 4);
+        self.last_flush = start;
         let mut uploaded = false;
         loop {
             if !self.dirty.is_empty() {
@@ -1063,7 +1069,7 @@ impl Renderer {
                     return;
                 }
                 self.mesher.recv()
-            } else if !uploaded || start.elapsed() < UPLOAD_BUDGET {
+            } else if !uploaded || start.elapsed() < budget {
                 let Some(done) = self.mesher.try_recv() else {
                     return;
                 };

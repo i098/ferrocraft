@@ -25,6 +25,9 @@ use wgpu::util::DeviceExt;
 mod mod_probe;
 
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// `Vertex` as the world pipelines read it.
+const WORLD_ATTRS: [wgpu::VertexAttribute; 4] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x4, 3 => Float32x2];
 const CLEAR_COLOR: [f64; 3] = [0.0; 3];
 /// Eye height of the standing player; rain is centred on the feet.
 const EYE_HEIGHT: f64 = 1.62;
@@ -68,6 +71,9 @@ struct GpuMesh {
     indices: wgpu::Buffer,
     count: u32,
 }
+
+/// An opaque chunk draw: chunk key, mesh, and the index ranges of its 16 sections.
+type OpaqueDraw<'a> = ((i32, i32), &'a GpuMesh, &'a [u32; 17]);
 
 #[derive(Default)]
 struct ChunkMesh {
@@ -301,6 +307,8 @@ pub struct Renderer {
     next_generation: u64,
     screenshot_requested: bool,
     screenshot: Option<(u32, u32, Vec<u8>)>,
+    /// Worker devices that draw the opaque chunks on a software adapter.
+    split: Option<split::Split>,
 }
 
 #[repr(C)]
@@ -347,6 +355,14 @@ impl Renderer {
             assets,
         );
         r.gpu = gpu;
+        r.split = split::Split::new(
+            &adapter,
+            &r.device,
+            format,
+            &r.atlas,
+            r.mip_levels,
+            r.size(),
+        );
         r
     }
 
@@ -438,41 +454,8 @@ impl Renderer {
             &entity_skins.atlas(),
         );
         let entity_view = entity_tex.create_view(&Default::default());
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
-            // `GL_NEAREST_MIPMAP_LINEAR`: nearest texel in a level, a blend of two levels.
-            mipmap_filter: wgpu::FilterMode::Linear,
-            // GL_REPEAT: `options_background.png` tiles with texture coordinates past 1.
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            ..Default::default()
-        });
-        let layout_bg = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: None,
-            entries: &[
-                bgl_entry(
-                    0,
-                    wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                ),
-                bgl_entry(
-                    1,
-                    wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                ),
-                bgl_entry(
-                    2,
-                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                ),
-            ],
-        });
+        let sampler = device.create_sampler(&atlas_sampler());
+        let layout_bg = world_layout(&device);
         let world_group = bind_group(&device, &layout_bg, &globals, &sampler, &atlas_view);
         let env_group = bind_group(&device, &layout_bg, &globals, &sampler, &env_view);
         let cloud_globals = device.create_buffer(&wgpu::BufferDescriptor {
@@ -644,6 +627,7 @@ impl Renderer {
             next_generation: 0,
             screenshot_requested: false,
             screenshot: None,
+            split: None,
         }
     }
 
@@ -1097,8 +1081,12 @@ impl Renderer {
         if let Some(order) = &order {
             m.water.indices = order.far_to_near(chunk_relative(cam, origin));
         }
+        let opaque = self
+            .split
+            .as_ref()
+            .map_or(&self.device, |s| s.device(done.key));
         let mesh = ChunkMesh {
-            opaque: self.upload_mesh(m.opaque, origin),
+            opaque: Self::upload_mesh_on(opaque, m.opaque, origin),
             water: self.upload_mesh(m.water, origin),
             order,
             light: m.light,
@@ -1136,7 +1124,50 @@ impl Renderer {
         }
     }
 
-    fn upload_mesh(&self, mut data: MeshData, origin: [f32; 3]) -> Option<GpuMesh> {
+    /// The opaque chunk meshes, near to far (`renderInfos` is in flood-fill order).
+    fn opaque_near(&self, cam: &Camera) -> Vec<OpaqueDraw<'_>> {
+        let mut near: Vec<_> = self
+            .meshes
+            .iter()
+            .filter_map(|(k, m)| m.opaque.as_ref().map(|g| (*k, g, &m.sections)))
+            .collect();
+        near.sort_by_cached_key(|d| chunk_distance(cam.pos, d.0).to_bits());
+        near
+    }
+
+    /// `setupTerrain`'s flood fill: sections hidden behind opaque terrain do not draw. The grid covers every
+    /// mesh, and the eye section is open on all faces (no `getVisibleFacings`), which only draws more.
+    fn visible_sections(
+        &self,
+        cam: &Camera,
+        frustum: &crate::cull::Frustum,
+    ) -> HashSet<(i32, i32, i32)> {
+        let eye = [cam.pos[0], cam.pos[2]].map(|v| (v.floor() as i32).div_euclid(16));
+        let reach = self
+            .meshes
+            .keys()
+            .map(|&(x, z)| (x - eye[0]).abs().max((z - eye[1]).abs()))
+            .max()
+            .unwrap_or(0);
+        crate::cull::visible_sections(
+            cam,
+            frustum,
+            (eye[0], eye[1]),
+            reach,
+            |_, _, _| 0x3f,
+            |cx, sy, cz| self.section_visibility(cx, sy, cz),
+        )
+    }
+
+    fn upload_mesh(&self, data: MeshData, origin: [f32; 3]) -> Option<GpuMesh> {
+        Self::upload_mesh_on(&self.device, data, origin)
+    }
+
+    fn upload_mesh_on(
+        device: &wgpu::Device,
+        mut data: MeshData,
+        origin: [f32; 3],
+    ) -> Option<GpuMesh> {
         if data.is_empty() {
             return None;
         }
@@ -1146,12 +1177,11 @@ impl Renderer {
             }
         }
         let buf = |contents: &[u8], usage| {
-            self.device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: None,
-                    contents,
-                    usage,
-                })
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents,
+                usage,
+            })
         };
         Some(GpuMesh {
             vertices: buf(
@@ -1526,29 +1556,35 @@ impl Renderer {
             for (level, rgba) in rgba.iter().take(self.mip_levels as usize + 1).enumerate() {
                 let side = pitch >> level;
                 let cell = padded(rgba, (tile >> level) as usize, PAD >> level);
-                self.queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &self.atlas_tex,
-                        mip_level: level as u32,
-                        origin: wgpu::Origin3d {
-                            x: cx * side,
-                            y: cy * side,
-                            z: 0,
+                let write = |queue: &wgpu::Queue, texture| {
+                    queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture,
+                            mip_level: level as u32,
+                            origin: wgpu::Origin3d {
+                                x: cx * side,
+                                y: cy * side,
+                                z: 0,
+                            },
+                            aspect: wgpu::TextureAspect::All,
                         },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    &cell,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(side * 4),
-                        rows_per_image: None,
-                    },
-                    wgpu::Extent3d {
-                        width: side,
-                        height: side,
-                        depth_or_array_layers: 1,
-                    },
-                );
+                        &cell,
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(side * 4),
+                            rows_per_image: None,
+                        },
+                        wgpu::Extent3d {
+                            width: side,
+                            height: side,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                };
+                write(&self.queue, &self.atlas_tex);
+                for (queue, texture) in self.split.iter().flat_map(split::Split::atlases) {
+                    write(queue, texture);
+                }
             }
         }
     }
@@ -1576,6 +1612,9 @@ impl Renderer {
         );
         self.item_group = group(&self.globals, &flat);
         self.hand_atlas_group = group(&self.hand_globals, &flat);
+        if let Some(s) = &mut self.split {
+            s.set_atlas(&self.atlas, levels);
+        }
     }
 
     /// `PostChain.close`, then `GameRenderer.loadShader` when `name` (a jar path such as
@@ -2138,6 +2177,9 @@ impl Renderer {
     fn draw(&mut self, view: &wgpu::TextureView, cam: &Camera, overlay: &[Quad]) {
         self.resort_water(cam.pos);
         let (w, h) = self.size();
+        if let Some(s) = &mut self.split {
+            s.resize(&self.device, (w, h));
+        }
         let mut env = self.environment;
         env.fog_light = self.fog_light_now(cam, &env);
         self.advance_post(env.partial);
@@ -2157,6 +2199,15 @@ impl Renderer {
         self.queue
             .write_buffer(&self.cloud_globals, 0, bytemuck::bytes_of(&cloud_globals));
         self.axes.write(&self.queue, cam, (w, h));
+        // `setupTerrain`'s frustum test: a section draws when its box meets the view frustum.
+        let frustum = crate::cull::Frustum::new(cam, w as f32 / h as f32, 1024.0);
+        let visible = self.visible_sections(cam, &frustum);
+        let shown = |(cx, cz): (i32, i32), sy: usize| visible.contains(&(cx, sy as i32, cz));
+        // The workers draw the opaque chunks while this thread builds the rest of the frame.
+        if let Some(s) = &self.split {
+            let chunks = self.opaque_near(cam).into_iter();
+            s.submit(bytemuck::bytes_of(&globals), chunks, shown);
+        }
 
         let layers = build_sky(&env, &sky, cam.eye());
         let sky_solid = self.upload_geometry(&layers.solid);
@@ -2291,43 +2342,20 @@ impl Renderer {
             pass.set_bind_group(0, &self.world_group, &[]);
             pass.set_pipeline(&self.opaque_pipe);
             // `renderInfos` holds the chunks in flood-fill order, near to far, so the depth test drops hidden fragments.
-            let mut near: Vec<_> = self
-                .meshes
-                .iter()
-                .filter_map(|(k, m)| {
-                    m.opaque
-                        .as_ref()
-                        .map(|g| (chunk_distance(cam.pos, *k), *k, g, &m.sections))
-                })
-                .collect();
-            near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-            // `setupTerrain`'s frustum test: a section draws when its box meets the view frustum.
-            let frustum = crate::cull::Frustum::new(cam, w as f32 / h as f32, 1024.0);
+            if let Some(s) = &self.split {
+                s.collect(&self.queue);
+                s.draw(&mut pass);
+                pass.set_bind_group(0, &self.world_group, &[]);
+                pass.set_pipeline(&self.opaque_pipe);
+            } else {
+                for (k, g, sections) in self.opaque_near(cam) {
+                    draw_sections(&mut pass, g, sections, |sy| shown(k, sy));
+                }
+            }
             let in_view = |(cx, cz): (i32, i32), y: [f64; 2]| {
                 let (x, z) = (f64::from(cx) * 16.0, f64::from(cz) * 16.0);
                 frustum.contains([x, y[0], z], [x + 16.0, y[1], z + 16.0])
             };
-            // `setupTerrain`'s flood fill: sections hidden behind opaque terrain do not draw. The grid covers every
-            // mesh, and the eye section is open on all faces (no `getVisibleFacings`), which only draws more.
-            let eye = [cam.pos[0], cam.pos[2]].map(|v| (v.floor() as i32).div_euclid(16));
-            let reach = self
-                .meshes
-                .keys()
-                .map(|&(x, z)| (x - eye[0]).abs().max((z - eye[1]).abs()))
-                .max()
-                .unwrap_or(0);
-            let visible = crate::cull::visible_sections(
-                cam,
-                &frustum,
-                (eye[0], eye[1]),
-                reach,
-                |_, _, _| 0x3f,
-                |cx, sy, cz| self.section_visibility(cx, sy, cz),
-            );
-            for (_, (cx, cz), g, sections) in near {
-                let shown = |sy: usize| visible.contains(&(cx, sy as i32, cz));
-                draw_sections(&mut pass, g, sections, shown);
-            }
             if let Some(m) = &self.entity_mesh {
                 pass.set_pipeline(&self.entity_pipe);
                 pass.set_bind_group(0, &self.entity_group, &[]);
@@ -2744,8 +2772,7 @@ fn build_pipelines(
         bind_group_layouts: &[layout_bg],
         push_constant_ranges: &[],
     });
-    let world_attrs =
-        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x4, 3 => Float32x2];
+    let world_attrs = WORLD_ATTRS;
     let alpha = Some(wgpu::BlendState::ALPHA_BLENDING);
     // Vanilla draws the sun and moon with `SRC_ALPHA, ONE`.
     let additive = Some(wgpu::BlendState {
@@ -3226,6 +3253,7 @@ mod outline;
 mod particle_draw;
 use particle_draw::draw_particles;
 mod shadow;
+mod split;
 
 /// The camera in the coordinates of the chunk at `origin`.
 fn chunk_relative(cam: [f64; 3], origin: [f32; 3]) -> [f32; 3] {
@@ -3248,9 +3276,9 @@ fn draw_mesh<'a>(pass: &mut wgpu::RenderPass<'a>, m: &'a GpuMesh) {
 }
 
 /// Draws the sections of `m` that `shown` keeps, merging adjacent ones into one call.
-fn draw_sections<'a>(
-    pass: &mut wgpu::RenderPass<'a>,
-    m: &'a GpuMesh,
+fn draw_sections(
+    pass: &mut wgpu::RenderPass<'_>,
+    m: &GpuMesh,
     sections: &[u32; 17],
     shown: impl Fn(usize) -> bool,
 ) {
@@ -3303,6 +3331,48 @@ async fn request_device(
         .await
         .expect("request wgpu device");
     (adapter, device, queue)
+}
+
+/// The group of the world pipelines: globals, a texture and its sampler.
+fn world_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[
+            bgl_entry(
+                0,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+            ),
+            bgl_entry(
+                1,
+                wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+            ),
+            bgl_entry(
+                2,
+                wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            ),
+        ],
+    })
+}
+
+fn atlas_sampler() -> wgpu::SamplerDescriptor<'static> {
+    wgpu::SamplerDescriptor {
+        mag_filter: wgpu::FilterMode::Nearest,
+        min_filter: wgpu::FilterMode::Nearest,
+        // `GL_NEAREST_MIPMAP_LINEAR`: nearest texel in a level, a blend of two levels.
+        mipmap_filter: wgpu::FilterMode::Linear,
+        // GL_REPEAT: `options_background.png` tiles with texture coordinates past 1.
+        address_mode_u: wgpu::AddressMode::Repeat,
+        address_mode_v: wgpu::AddressMode::Repeat,
+        ..Default::default()
+    }
 }
 
 fn bgl_entry(binding: u32, ty: wgpu::BindingType) -> wgpu::BindGroupLayoutEntry {

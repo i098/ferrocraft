@@ -53,7 +53,7 @@ pub use entity::{
     TeamTag, Thrower,
 };
 pub use entity::{hanging, item, leash, vehicle};
-pub use gpu::{view_proj, Renderer};
+pub use gpu::{limit_raster_threads, view_proj, Renderer};
 pub use gpu_info::GpuInfo;
 pub use models::debug_state::actual_properties;
 pub use particles::{Kind as ParticleKind, Particles, Quads as ParticleQuads};

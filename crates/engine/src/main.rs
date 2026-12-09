@@ -24,6 +24,7 @@ fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let fallback = std::env::var("FERROCRAFT_ACCESS_TOKEN").ok();
     std::env::remove_var("FERROCRAFT_ACCESS_TOKEN");
+    render::limit_raster_threads();
     let args = match args::launch_token(&argv, std::io::stdin().lock(), fallback)
         .and_then(|token| args::parse(&argv, std::env::var("FERROCRAFT_SERVER").ok(), token))
     {

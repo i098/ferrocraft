@@ -58,12 +58,7 @@ impl Split {
         if adapter.get_info().device_type != wgpu::DeviceType::Cpu {
             return None;
         }
-        let cores = std::thread::available_parallelism().map_or(1, usize::from);
-        let count = std::env::var("FERROCRAFT_WORLD_DEVICES")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(cores / 12)
-            .min(8);
+        let count = worker_count();
         if count < 2 {
             return None;
         }
@@ -271,6 +266,17 @@ impl Worker {
         levels: u32,
         size: (u32, u32),
     ) -> Option<Worker> {
+        // Lavapipe has one rasterizer per instance, shared by its devices: a worker on the
+        // caller's instance waits for the scenes of the other workers (issue #1143).
+        let info = adapter.get_info();
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: info.backend.into(),
+            ..Default::default()
+        });
+        let adapter = instance
+            .enumerate_adapters(info.backend.into())
+            .into_iter()
+            .find(|a| a.get_info() == info)?;
         let (device, queue) =
             pollster::block_on(adapter.request_device(&Default::default(), None)).ok()?;
         let layout = world_layout(&device);
@@ -571,6 +577,27 @@ fn keep_freed_memory() {
     unsafe {
         libc::mallopt(libc::M_TRIM_THRESHOLD, i32::MAX);
         libc::mallopt(libc::M_TOP_PAD, 256 << 20);
+    }
+}
+
+/// Worker devices for this host: one per 12 cores, at most 8, or `FERROCRAFT_WORLD_DEVICES`.
+fn worker_count() -> usize {
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    std::env::var("FERROCRAFT_WORLD_DEVICES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(cores / 12)
+        .min(8)
+}
+
+/// Limits the llvmpipe rasterizer threads of each device when the world pass splits. Each worker
+/// has its own rasterizer, and 8 rasterizers of the default 32 threads take more CPU per frame
+/// for less fps (issue #1143). A value already set wins. Call before other threads start: it sets
+/// a process environment variable.
+pub fn limit_raster_threads() {
+    if worker_count() >= 2 && std::env::var_os("LP_NUM_THREADS").is_none() {
+        // shortcut: 8 measured best (vs 4, 12, 32) on a 96-thread host; measure again on other hosts.
+        std::env::set_var("LP_NUM_THREADS", "8");
     }
 }
 

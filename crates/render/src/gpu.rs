@@ -3288,6 +3288,7 @@ mod particle_draw;
 use particle_draw::draw_particles;
 mod shadow;
 mod split;
+pub use split::limit_raster_threads;
 
 /// The camera in the coordinates of the chunk at `origin`.
 fn chunk_relative(cam: [f64; 3], origin: [f32; 3]) -> [f32; 3] {

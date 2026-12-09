@@ -3097,6 +3097,7 @@ name = "render"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "libc",
  "naga",
  "oracle",
  "png",

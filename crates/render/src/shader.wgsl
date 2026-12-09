@@ -123,9 +123,28 @@ fn lightmap(sky: f32, block: f32) -> vec3<f32> {
 
 @fragment
 fn fs_world(i: WorldOut) -> @location(0) vec4<f32> {
-    // Vertex alpha 3 marks the `CUTOUT` layer: no mip levels. Both samples run in uniform control flow.
+    // Vertex alpha 3 marks the `CUTOUT` layer: no mip levels.
     let unmipped = i.color.a > 2.5;
-    let t = select(textureSample(tex, samp, i.uv), textureSampleLevel(tex, samp, i.uv, 0.0), unmipped);
+    // `u` of 16 or more marks a merged quad (`assets::tiled_uv`): the sprite of cell `floor(uv)` repeats once per
+    // block, at the mip level of one unrepeated sprite. Atlas cells sit 16 to a row, each with a 16 px gutter.
+    let tiled = i.uv.x >= 16.0;
+    let enc = i.uv - vec2<f32>(16.0, 0.0);
+    let local = fract(enc) * 33.0 - 16.0;
+    let size = vec2<f32>(textureDimensions(tex));
+    let pitch = size.x / 16.0;
+    let inset = 0.01 / size;
+    let scale = (pitch - 32.0) / size - 2.0 * inset;
+    let sprite = (floor(enc) * pitch + 16.0) / size + inset + fract(local) * scale;
+    let uv = select(i.uv, sprite, tiled);
+    let gx = select(dpdx(i.uv), dpdx(local) * scale, tiled);
+    let gy = select(dpdy(i.uv), dpdy(local) * scale, tiled);
+    // Explicit-level samples may branch: each fragment takes one sample.
+    var t: vec4<f32>;
+    if (unmipped) {
+        t = textureSampleLevel(tex, samp, uv, 0.0);
+    } else {
+        t = textureSampleGrad(tex, samp, uv, gx, gy);
+    }
     // Vertex alpha 2 marks Fast-graphics leaves: a solid block, drawn without the alpha test.
     let solid = i.color.a > 1.5 && !unmipped;
     if (t.a < 0.1 && !solid) {

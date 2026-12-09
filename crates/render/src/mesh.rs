@@ -14,6 +14,7 @@ use crate::shapes::{bit, boxes, Bx, BREWING_SPOKES};
 use bytemuck::{Pod, Zeroable};
 
 mod flow;
+mod merge;
 mod plants;
 mod variants;
 
@@ -260,6 +261,8 @@ struct Mesher<'a> {
     flat: bool,
     /// The block being meshed draws in vanilla's `CUTOUT` layer: no mip levels (see [`is_unmipped`]).
     unmipped: bool,
+    /// Cube faces of the current section that may merge with coplanar neighbours (see `merge`).
+    merge: Vec<merge::Face>,
 }
 
 /// Mesh the chunk into opaque/cutout geometry and blended geometry, in chunk-local coordinates.
@@ -286,14 +289,16 @@ pub(crate) fn mesh(
         hood,
         atlas,
         unmipped: false,
+        merge: Vec::new(),
         smooth,
         fancy,
         light: Light::compute(hood, has_skylight),
         out: Meshes::default(),
     };
-    let quads = |m: &Mesher| m.out.opaque.indices.len() + m.out.water.indices.len();
+    let quads = |m: &Mesher| m.out.opaque.indices.len() + m.out.water.indices.len() + m.merge.len();
     for y in 0..HEIGHT as i32 {
         if y & 15 == 0 {
+            m.flush_merge();
             m.out.sections[(y >> 4) as usize] = m.out.opaque.indices.len() as u32;
         }
         let before = quads(&m);
@@ -307,6 +312,7 @@ pub(crate) fn mesh(
         }
         m.out.drawn |= u16::from(quads(&m) > before) << (y >> 4);
     }
+    m.flush_merge();
     m.out.sections[16] = m.out.opaque.indices.len() as u32;
     let vis = std::array::from_fn(|sy| {
         crate::cull::section_visibility(|x, y, z| {
@@ -496,7 +502,6 @@ impl Mesher<'_> {
     }
 
     fn cube(&mut self, at: [i32; 3], state: u16, l: &Look) {
-        let pass = Self::pass_of(state);
         let emissive = crate::blocks::emission(state) > 0;
         let alpha = if self.solid_leaves(state) { 2.0 } else { 1.0 };
         let orient = self.orient_at(at, state);
@@ -532,10 +537,28 @@ impl Mesher<'_> {
                 };
             }
             let flip = ao[0] + ao[2] > ao[1] + ao[3];
-            self.push_quad(pass, verts, flip);
-            if state >> 4 == 2 && f >= NORTH && tex == l.tex[f] && self.atlas.textured {
-                self.grass_overlay(l, at, f, verts, flip);
-            }
+            self.cube_face(l, (state, f, at), (tex, orient), verts, flip);
+        }
+    }
+
+    /// Draws one cube face, with the grass side overlay; an opaque face without overlay is kept for `flush_merge`
+    /// when it can merge.
+    fn cube_face(
+        &mut self,
+        l: &Look,
+        (state, f, at): (u16, usize, [i32; 3]),
+        (tex, orient): (&str, variants::Orient),
+        verts: [Vertex; 4],
+        flip: bool,
+    ) {
+        let pass = Self::pass_of(state);
+        let overlay = state >> 4 == 2 && f >= NORTH && tex == l.tex[f] && self.atlas.textured;
+        if pass == Pass::Opaque && !overlay && self.defer_face(f, at, orient, tex, verts) {
+            return;
+        }
+        self.push_quad(pass, verts, flip);
+        if overlay {
+            self.grass_overlay(l, at, f, verts, flip);
         }
     }
 

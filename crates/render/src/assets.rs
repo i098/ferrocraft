@@ -289,7 +289,29 @@ impl Atlas {
                 as f32,
         ]
     }
+
+    /// Atlas cell of texture `name`, when the atlas is textured and has it.
+    pub(crate) fn cell(&self, name: &str) -> Option<u32> {
+        self.cells
+            .get(name)
+            .copied()
+            .filter(|&c| self.textured && c != 0)
+    }
 }
+
+/// `uv` of a merged quad that repeats the sprite of `cell` once per block: `u` is `TILED + column + (local + 16) / 33`
+/// and `v` is `row + (local + 16) / 33`, for sprite coordinates `local` in `-15..=16`. `fs_world` turns it back into the
+/// atlas coordinates of [`Atlas::uv`] at the fractional part of `local`, with the mip level of the unrepeated sprite.
+pub(crate) fn tiled_uv(cell: u32, [u, v]: [f32; 2]) -> [f32; 2] {
+    let cell = cell as usize;
+    [
+        TILED + (cell % COLUMNS) as f32 + (u + 16.0) / 33.0,
+        (cell / COLUMNS) as f32 + (v + 16.0) / 33.0,
+    ]
+}
+
+/// Lowest `u` of [`tiled_uv`]: every other world vertex has `u` in `0..=1`.
+const TILED: f32 = 16.0;
 
 /// Copies the square `tile` into a mip level `width` px wide at `(ox, oy)`.
 fn blit_level(level: &mut [u8], tile: &[u8], width: usize, (ox, oy): (usize, usize)) {

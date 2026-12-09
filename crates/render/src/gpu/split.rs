@@ -3,8 +3,9 @@
 //! Lavapipe shades vertices and sets up triangles for a whole device on one queue thread, so at
 //! large view distances the opaque world pass waits on one core (issue #1136). Each worker device
 //! owns a share of the chunk meshes and draws them on its own queue thread into its own color and
-//! depth target. The main device then copies the targets back and keeps the nearest fragment of
-//! each pixel, with its depth, where the opaque chunks would have drawn.
+//! depth target. The main thread then reads the targets back, keeps the nearest fragment of each
+//! pixel, and the main device draws that color, with its depth, where the opaque chunks would have
+//! drawn.
 
 use super::{
     bind_group, create_atlas_texture, draw_sections, world_layout, OpaqueDraw, DEPTH, WORLD_ATTRS,
@@ -36,9 +37,11 @@ pub(super) struct Split {
     row: u32,
     composite_layout: wgpu::BindGroupLayout,
     composite_pipe: wgpu::RenderPipeline,
-    /// Worker `i`'s color and depth targets in layer `i`, on the main device.
+    /// The nearest worker fragment of each pixel, on the main device.
     color: wgpu::Texture,
     depth: wgpu::Texture,
+    /// Upload rows of `color`, then of `depth`, as `Worker::readback`.
+    merged: wgpu::Buffer,
     composite_group: wgpu::BindGroup,
 }
 
@@ -75,15 +78,15 @@ impl Split {
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    view_dimension: wgpu::TextureViewDimension::D2,
                     multisampled: false,
                 },
                 count: None,
             }),
         });
         let composite_pipe = composite_pipeline(main, &composite_layout, format);
-        let (color, depth, composite_group) =
-            composite_targets(main, &composite_layout, format, size, count as u32);
+        let (color, depth, merged, composite_group) =
+            composite_targets(main, &composite_layout, format, size);
         Some(Split {
             workers,
             format,
@@ -93,6 +96,7 @@ impl Split {
             composite_pipe,
             color,
             depth,
+            merged,
             composite_group,
         })
     }
@@ -117,13 +121,8 @@ impl Split {
         for w in &mut self.workers {
             (w.color, w.depth, w.readback) = worker_targets(&w.device, self.format, size);
         }
-        (self.color, self.depth, self.composite_group) = composite_targets(
-            main,
-            &self.composite_layout,
-            self.format,
-            size,
-            self.workers.len() as u32,
-        );
+        (self.color, self.depth, self.merged, self.composite_group) =
+            composite_targets(main, &self.composite_layout, self.format, size);
     }
 
     /// Rebuilds each worker's atlas, as `Renderer::set_mipmap_levels` does on the main device.
@@ -186,7 +185,7 @@ impl Split {
                         buffer: &w.readback,
                         layout: self.layout(i as u64 * u64::from(self.row * height)),
                     },
-                    extent(width, height, 1),
+                    extent(width, height),
                 );
             }
             w.queue.submit([enc.finish()]);
@@ -194,33 +193,58 @@ impl Split {
         }
     }
 
-    /// Waits for the workers and uploads their targets to the main device.
-    pub(super) fn collect(&self, main: &wgpu::Queue) {
-        let height = self.size.1;
-        for (i, w) in self.workers.iter().enumerate() {
+    /// Waits for the workers, keeps the nearest of their fragments for each pixel, and uploads
+    /// that color and depth to the main device.
+    pub(super) fn collect(&self, main: &wgpu::Device, queue: &wgpu::Queue) {
+        for w in &self.workers {
             w.device.poll(wgpu::Maintain::Wait);
-            {
-                let bytes = w.readback.slice(..).get_mapped_range();
-                for (part, texture) in [&self.color, &self.depth].into_iter().enumerate() {
-                    main.write_texture(
-                        wgpu::TexelCopyTextureInfo {
-                            texture,
-                            mip_level: 0,
-                            origin: wgpu::Origin3d {
-                                x: 0,
-                                y: 0,
-                                z: i as u32,
-                            },
-                            aspect: wgpu::TextureAspect::All,
-                        },
-                        &bytes,
-                        self.layout(part as u64 * u64::from(self.row * height)),
-                        extent(self.size.0, height, 1),
-                    );
-                }
+        }
+        let half = u64::from(self.row * self.size.1);
+        {
+            let views: Vec<_> = self
+                .workers
+                .iter()
+                .map(|w| w.readback.slice(..).get_mapped_range())
+                .collect();
+            let parts: Vec<&[u8]> = views.iter().map(|v| &v[..]).collect();
+            let out = wgpu::BufferSize::new(2 * half)
+                .and_then(|size| queue.write_buffer_with(&self.merged, 0, size));
+            if let Some(mut out) = out {
+                let (color, depth) = out.split_at_mut(half as usize);
+                // One thread per band of rows: one thread alone takes several ms for a frame.
+                let band = (self.row * self.size.1.div_ceil(BANDS)) as usize;
+                std::thread::scope(|s| {
+                    for (b, (c, d)) in color
+                        .chunks_mut(band)
+                        .zip(depth.chunks_mut(band))
+                        .enumerate()
+                    {
+                        let parts = &parts;
+                        s.spawn(move || merge(b * band, half as usize, parts, c, d));
+                    }
+                });
             }
+        }
+        for w in &self.workers {
             w.readback.unmap();
         }
+        let mut enc = main.create_command_encoder(&Default::default());
+        for (part, texture) in [&self.color, &self.depth].into_iter().enumerate() {
+            enc.copy_buffer_to_texture(
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &self.merged,
+                    layout: self.layout(part as u64 * half),
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                extent(self.size.0, self.size.1),
+            );
+        }
+        queue.submit([enc.finish()]);
     }
 
     fn layout(&self, offset: u64) -> wgpu::TexelCopyBufferLayout {
@@ -313,24 +337,47 @@ fn row_bytes(width: u32) -> u32 {
     (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
 }
 
-fn extent(width: u32, height: u32, layers: u32) -> wgpu::Extent3d {
+fn extent(width: u32, height: u32) -> wgpu::Extent3d {
     wgpu::Extent3d {
         width,
         height,
-        depth_or_array_layers: layers,
+        depth_or_array_layers: 1,
+    }
+}
+
+/// Bands of rows that `Split::collect` merges in parallel.
+const BANDS: u32 = 8;
+
+/// Keeps the nearest fragment of each pixel of one band over the worker readbacks `parts`, the
+/// earlier worker on a tie. `start` is the band's byte offset in the color rows, `half` the
+/// offset of the depth rows; a pixel no worker drew keeps depth 1.
+fn merge(start: usize, half: usize, parts: &[&[u8]], color: &mut [u8], depth: &mut [u8]) {
+    let color: &mut [u32] = bytemuck::cast_slice_mut(color);
+    let depth: &mut [f32] = bytemuck::cast_slice_mut(depth);
+    color.fill(0);
+    depth.fill(1.0);
+    let len = 4 * color.len();
+    for part in parts {
+        let c: &[u32] = bytemuck::cast_slice(&part[start..start + len]);
+        let d: &[f32] = bytemuck::cast_slice(&part[half + start..half + start + len]);
+        for (((out_c, out_d), &c), &d) in color.iter_mut().zip(depth.iter_mut()).zip(c).zip(d) {
+            if d < *out_d {
+                *out_d = d;
+                *out_c = c;
+            }
+        }
     }
 }
 
 fn texture(
     device: &wgpu::Device,
     size: (u32, u32),
-    layers: u32,
     format: wgpu::TextureFormat,
     usage: wgpu::TextureUsages,
 ) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: None,
-        size: extent(size.0, size.1, layers),
+        size: extent(size.0, size.1),
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -353,8 +400,8 @@ fn worker_targets(
         mapped_at_creation: false,
     });
     (
-        texture(device, size, 1, format, usage),
-        texture(device, size, 1, DEPTH, usage),
+        texture(device, size, format, usage),
+        texture(device, size, DEPTH, usage),
         readback,
     )
 }
@@ -364,19 +411,19 @@ fn composite_targets(
     layout: &wgpu::BindGroupLayout,
     format: wgpu::TextureFormat,
     size: (u32, u32),
-    layers: u32,
-) -> (wgpu::Texture, wgpu::Texture, wgpu::BindGroup) {
+) -> (wgpu::Texture, wgpu::Texture, wgpu::Buffer, wgpu::BindGroup) {
     let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
-    let color = texture(main, size, layers, format, usage);
+    let color = texture(main, size, format, usage);
     // Depth32Float bytes, read as plain floats: a buffer cannot be copied into a depth texture.
-    let depth = texture(main, size, layers, wgpu::TextureFormat::R32Float, usage);
-    let view = |t: &wgpu::Texture| {
-        t.create_view(&wgpu::TextureViewDescriptor {
-            dimension: Some(wgpu::TextureViewDimension::D2Array),
-            ..Default::default()
-        })
-    };
-    let (color_view, depth_view) = (view(&color), view(&depth));
+    let depth = texture(main, size, wgpu::TextureFormat::R32Float, usage);
+    let merged = main.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("merged worker targets"),
+        size: 2 * u64::from(row_bytes(size.0) * size.1),
+        usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let color_view = color.create_view(&Default::default());
+    let depth_view = depth.create_view(&Default::default());
     let group = main.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout,
@@ -391,7 +438,7 @@ fn composite_targets(
             },
         ],
     });
-    (color, depth, group)
+    (color, depth, merged, group)
 }
 
 /// `Renderer`'s `opaque_pipe` on a worker device: the same shader, vertex layout and state.
@@ -446,8 +493,8 @@ fn opaque_pipeline(
 }
 
 const COMPOSITE: &str = "
-@group(0) @binding(0) var color: texture_2d_array<f32>;
-@group(0) @binding(1) var depth: texture_2d_array<f32>;
+@group(0) @binding(0) var color: texture_2d<f32>;
+@group(0) @binding(1) var depth: texture_2d<f32>;
 
 struct Out {
     @location(0) color: vec4<f32>,
@@ -463,17 +510,11 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 @fragment
 fn fs(@builtin(position) pos: vec4<f32>) -> Out {
     let xy = vec2<i32>(pos.xy);
-    var o = Out(vec4<f32>(0.0), 1.0);
-    for (var l = 0; l < i32(textureNumLayers(depth)); l++) {
-        let d = textureLoad(depth, xy, l, 0).r;
-        if (d < o.depth) {
-            o = Out(textureLoad(color, xy, l, 0), d);
-        }
-    }
-    if (o.depth >= 1.0) {
+    let d = textureLoad(depth, xy, 0).r;
+    if (d >= 1.0) {
         discard;
     }
-    return o;
+    return Out(textureLoad(color, xy, 0), d);
 }
 ";
 
@@ -530,5 +571,37 @@ fn keep_freed_memory() {
     unsafe {
         libc::mallopt(libc::M_TRIM_THRESHOLD, i32::MAX);
         libc::mallopt(libc::M_TOP_PAD, 256 << 20);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// One worker readback of `pixels`, as words: color rows, then depth rows.
+    fn part(pixels: &[(u32, f32)]) -> Vec<u32> {
+        let color = pixels.iter().map(|p| p.0);
+        color.chain(pixels.iter().map(|p| p.1.to_bits())).collect()
+    }
+
+    /// Merges the band of two pixels at byte offset `start` of `parts`.
+    fn merge(start: usize, parts: &[Vec<u32>]) -> ([u32; 2], [f32; 2]) {
+        let parts: Vec<&[u8]> = parts.iter().map(|p| bytemuck::cast_slice(p)).collect();
+        let (mut color, mut depth) = ([0u32; 2], [0f32; 2]);
+        super::merge(
+            start,
+            16,
+            &parts,
+            bytemuck::cast_slice_mut(&mut color),
+            bytemuck::cast_slice_mut(&mut depth),
+        );
+        (color, depth)
+    }
+
+    #[test]
+    fn merge_keeps_the_nearest_fragment_and_the_first_worker_on_a_tie() {
+        let a = part(&[(1, 0.5), (1, 1.0), (1, 0.3), (1, 0.7)]);
+        let b = part(&[(2, 0.4), (2, 1.0), (2, 0.3), (2, 0.2)]);
+        let parts = [a, b];
+        assert_eq!(merge(0, &parts), ([2, 0], [0.4, 1.0]));
+        assert_eq!(merge(8, &parts), ([1, 2], [0.3, 0.2]));
     }
 }

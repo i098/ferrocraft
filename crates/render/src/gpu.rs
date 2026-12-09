@@ -133,6 +133,10 @@ enum Target {
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
+    /// With `split`, the last frame: it is presented once the workers draw the next one, so the
+    /// main device finishes it while they work. Declared before `target`: it must drop before
+    /// its surface.
+    presenting: Option<wgpu::SurfaceTexture>,
     target: Target,
     depth: wgpu::TextureView,
     globals: wgpu::Buffer,
@@ -628,6 +632,7 @@ impl Renderer {
             screenshot_requested: false,
             screenshot: None,
             split: None,
+            presenting: None,
         }
     }
 
@@ -722,6 +727,7 @@ impl Renderer {
 
     /// Switches the window between vsync and no vsync; offscreen renderers ignore it.
     pub fn set_vsync(&mut self, on: bool) {
+        self.present_pending();
         if let Target::Window { surface, config } = &mut self.target {
             config.present_mode = present_mode(on);
             surface.configure(&self.device, config);
@@ -862,6 +868,7 @@ impl Renderer {
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
+        self.present_pending();
         let (w, h) = (width.max(1), height.max(1));
         match &mut self.target {
             Target::Window { surface, config } => {
@@ -1497,22 +1504,9 @@ impl Renderer {
     /// Draw one frame to the window: the world, then `overlay` in order. Offscreen renderers draw into their texture.
     pub fn render(&mut self, cam: &Camera, overlay: &[Quad]) {
         self.flush_meshes(cam);
-        let frame = match &self.target {
-            Target::Window { surface, .. } => match surface.get_current_texture() {
-                Ok(f) => Some(f),
-                Err(_) => {
-                    self.resize(self.size().0, self.size().1);
-                    return;
-                }
-            },
-            Target::Offscreen { .. } => None,
+        let Some(frame) = self.draw(cam, overlay) else {
+            return;
         };
-        let view = match (&frame, &self.target) {
-            (Some(f), _) => f.texture.create_view(&Default::default()),
-            (None, Target::Offscreen { texture, .. }) => texture.create_view(&Default::default()),
-            _ => return,
-        };
-        self.draw(&view, cam, overlay);
         if std::mem::take(&mut self.screenshot_requested) {
             self.screenshot = match (&frame, &self.target) {
                 (Some(f), Target::Window { config, .. })
@@ -1524,9 +1518,39 @@ impl Renderer {
                 _ => None,
             };
         }
-        if let Some(f) = frame {
+        match frame {
+            Some(f) if self.split.is_some() => self.presenting = Some(f),
+            Some(f) => f.present(),
+            None => {}
+        }
+    }
+
+    fn present_pending(&mut self) {
+        if let Some(f) = self.presenting.take() {
             f.present();
         }
+    }
+
+    /// Presents the pending frame, then takes the next window image (`None` offscreen) and the
+    /// view to draw into; `None` when the window image is lost.
+    fn acquire(&mut self) -> Option<(Option<wgpu::SurfaceTexture>, wgpu::TextureView)> {
+        self.present_pending();
+        let frame = match &self.target {
+            Target::Window { surface, .. } => match surface.get_current_texture() {
+                Ok(f) => Some(f),
+                Err(_) => {
+                    self.resize(self.size().0, self.size().1);
+                    return None;
+                }
+            },
+            Target::Offscreen { .. } => None,
+        };
+        let view = match (&frame, &self.target) {
+            (Some(f), _) => f.texture.create_view(&Default::default()),
+            (None, Target::Offscreen { texture, .. }) => texture.create_view(&Default::default()),
+            _ => return None,
+        };
+        Some((frame, view))
     }
 
     /// What the mods' render probes changed in the next frames: the hurt tint and the glint color.
@@ -2174,7 +2198,8 @@ impl Renderer {
         }
     }
 
-    fn draw(&mut self, view: &wgpu::TextureView, cam: &Camera, overlay: &[Quad]) {
+    /// Draws one frame and returns its window image (`None` offscreen); `None` when it was lost.
+    fn draw(&mut self, cam: &Camera, overlay: &[Quad]) -> Option<Option<wgpu::SurfaceTexture>> {
         self.resort_water(cam.pos);
         let (w, h) = self.size();
         if let Some(s) = &mut self.split {
@@ -2208,6 +2233,14 @@ impl Renderer {
             let chunks = self.opaque_near(cam).into_iter();
             s.submit(bytemuck::bytes_of(&globals), chunks, shown);
         }
+        let Some((frame, view)) = self.acquire() else {
+            // The workers' readbacks must be unmapped before the next frame maps them again.
+            if let Some(s) = &self.split {
+                s.collect(&self.device, &self.queue);
+            }
+            return None;
+        };
+        let view = &view;
 
         let layers = build_sky(&env, &sky, cam.eye());
         let sky_solid = self.upload_geometry(&layers.solid);
@@ -2343,7 +2376,7 @@ impl Renderer {
             pass.set_pipeline(&self.opaque_pipe);
             // `renderInfos` holds the chunks in flood-fill order, near to far, so the depth test drops hidden fragments.
             if let Some(s) = &self.split {
-                s.collect(&self.queue);
+                s.collect(&self.device, &self.queue);
                 s.draw(&mut pass);
                 pass.set_bind_group(0, &self.world_group, &[]);
                 pass.set_pipeline(&self.opaque_pipe);
@@ -2496,6 +2529,7 @@ impl Renderer {
             overlay,
         );
         self.queue.submit([enc.finish()]);
+        Some(frame)
     }
 
     fn globals(cam: &Camera, env: &Environment, sky: &SkyState, (w, h): (u32, u32)) -> Globals {

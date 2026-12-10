@@ -70,6 +70,102 @@ pub struct Meshes {
     pub drawn: u16,
     /// Opaque index offset where each section starts, then the end: section `sy` is `sections[sy]..sections[sy + 1]`.
     pub sections: [u32; 17],
+    /// Solid boxes for occlusion culling: the longest run of heights `[low, high)` where every block of an area is
+    /// view-opaque, for the areas of [`SOLID_AREAS`].
+    pub solid: Vec<[u8; 2]>,
+    /// The box `[min, max]` of each section's opaque vertices, chunk-relative; empty sections keep zeros.
+    pub bounds: [[[f32; 3]; 2]; 16],
+}
+
+/// Areas of [`Meshes::solid`]: a mask of 2 x 2 column cells (bit `z / 2 * 8 + x / 2`), its first block `[x, z]` and
+/// its size `[x, z]` in blocks. The 64 small cells, the 16 cells of 4 x 4, the 4 rows along x, the 4 rows along z,
+/// then the whole chunk.
+pub const SOLID_AREAS: [(u64, [u8; 2], [u8; 2]); 89] = {
+    let mut a = [(0, [0; 2], [0; 2]); 89];
+    let mut i = 0;
+    while i < 64 {
+        a[i] = (1 << i, [i as u8 % 8 * 2, i as u8 / 8 * 2], [2, 2]);
+        i += 1;
+    }
+    while i < 80 {
+        let (x, z) = ((i - 64) % 4 * 2, (i - 64) / 4 * 2);
+        a[i] = (0x303 << (z * 8 + x), [x as u8 * 2, z as u8 * 2], [4, 4]);
+        i += 1;
+    }
+    let mut r = 0;
+    while r < 4 {
+        a[80 + r] = (0xffff << (16 * r), [0, r as u8 * 4], [16, 4]);
+        a[84 + r] = (0x0303_0303_0303_0303 << (2 * r), [r as u8 * 4, 0], [4, 16]);
+        r += 1;
+    }
+    a[88] = (u64::MAX, [0, 0], [16, 16]);
+    a
+};
+
+/// The box of each section's opaque vertices, see [`Meshes::bounds`].
+fn section_bounds(out: &Meshes) -> [[[f32; 3]; 2]; 16] {
+    let v = &out.opaque.vertices;
+    std::array::from_fn(|sy| {
+        let (start, end) = (out.sections[sy] as usize, out.sections[sy + 1] as usize);
+        if start == end {
+            return [[0.0; 3]; 2];
+        }
+        out.opaque.indices[start..end].iter().fold(
+            [[f32::MAX; 3], [f32::MIN; 3]],
+            |[lo, hi], &i| {
+                let p = v[i as usize].pos;
+                [
+                    std::array::from_fn(|a| lo[a].min(p[a])),
+                    std::array::from_fn(|a| hi[a].max(p[a])),
+                ]
+            },
+        )
+    })
+}
+
+/// [`Meshes::solid`] of a chunk whose block `(x, y, z)` is view-opaque when `opaque` says so.
+fn solid_runs(opaque: impl Fn(i32, i32, i32) -> bool) -> Vec<[u8; 2]> {
+    // Bit `z / 2 * 8 + x / 2` of a layer is set when that 2 x 2 cell is all view-opaque.
+    let layers: Vec<u64> = (0..HEIGHT as i32)
+        .map(|y| {
+            (0..256)
+                .filter(|&i| !opaque(i & 15, y, i >> 4))
+                .fold(u64::MAX, |cells, i| {
+                    cells & !(1 << ((i >> 4) / 2 * 8 + (i & 15) / 2))
+                })
+        })
+        .collect();
+    let mut solid: Vec<[u8; 2]> = SOLID_AREAS
+        .iter()
+        .map(|&(mask, _, _)| longest_run(&layers, mask))
+        .collect();
+    // An area whose run equals the run of the area that holds it adds nothing.
+    for i in 0..88 {
+        let parent = if i < 64 {
+            64 + i / 16 * 4 + i % 8 / 2
+        } else {
+            88
+        };
+        if solid[i] == solid[parent] {
+            solid[i] = [0, 0];
+        }
+    }
+    solid
+}
+
+/// The longest run of heights `[low, high)` whose layers hold every bit of `mask`.
+fn longest_run(layers: &[u64], mask: u64) -> [u8; 2] {
+    let (mut best, mut start) = ([0u8; 2], 0);
+    for y in 0..=layers.len() {
+        if y < layers.len() && layers[y] & mask == mask {
+            continue;
+        }
+        if y - start > usize::from(best[1] - best[0]) {
+            best = [start as u8, y.min(255) as u8];
+        }
+        start = y + 1;
+    }
+    best
 }
 
 /// The chunk to mesh plus its eight neighbours (when loaded), row by row over `dz` then `dx` in `-1..=1`, skipping the chunk itself.
@@ -314,6 +410,8 @@ pub(crate) fn mesh(
         })
     });
     m.out.vis = vis;
+    m.out.bounds = section_bounds(&m.out);
+    m.out.solid = solid_runs(|x, y, z| m.opaque(hood.block(x, y, z)));
     m.out.light = Some(m.light);
     m.out
 }

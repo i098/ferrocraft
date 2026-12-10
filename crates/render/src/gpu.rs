@@ -72,6 +72,24 @@ struct GpuMesh {
     count: u32,
 }
 
+/// Chunk rings around the eye whose occlusion solids include the 2 x 2 column areas.
+const FINE_SOLIDS: i32 = 4;
+
+/// The top part of the height run `[low, high)` that lies in a run of shown sections (bit `sy` of `shown`),
+/// or `None` when its top section does not draw.
+fn shown_span([low, high]: [u8; 2], shown: u32) -> Option<(i32, i32)> {
+    let shown = |y: i32| shown >> (y >> 4) & 1 == 1;
+    let (low, mut high) = (i32::from(low), i32::from(high));
+    while high > low && !shown(high - 1) {
+        high = (high - 1) & !15;
+    }
+    let mut bottom = high;
+    while bottom > low && shown(bottom - 1) {
+        bottom = ((bottom - 1) & !15).max(low);
+    }
+    (bottom < high).then_some((bottom, high))
+}
+
 /// An opaque chunk draw: chunk key, mesh, and the index ranges of its 16 sections.
 type OpaqueDraw<'a> = ((i32, i32), &'a GpuMesh, &'a [u32; 17]);
 
@@ -86,6 +104,10 @@ struct ChunkMesh {
     drawn: u16,
     /// Opaque index range of each section, see [`crate::mesh::Meshes::sections`].
     sections: [u32; 17],
+    /// See [`crate::mesh::Meshes::solid`].
+    solid: Vec<[u8; 2]>,
+    /// See [`crate::mesh::Meshes::bounds`].
+    bounds: [[[f32; 3]; 2]; 16],
 }
 
 /// What a held compass or clock needs to pick another strip frame.
@@ -1100,6 +1122,8 @@ impl Renderer {
             vis: m.vis,
             drawn: m.drawn,
             sections: m.sections,
+            solid: m.solid,
+            bounds: m.bounds,
         };
         self.meshes.insert(done.key, mesh);
         self.chunk_updates += 1;
@@ -1140,6 +1164,79 @@ impl Renderer {
             .collect();
         near.sort_by_cached_key(|d| chunk_distance(cam.pos, d.0).to_bits());
         near
+    }
+
+    /// Drops from `visible` the sections that solid terrain of nearer chunks hides. `chunks` is near to far.
+    /// The solid boxes are the [`ChunkMesh::solid`] runs, cut to the sections that still draw,
+    /// of chunks whose four sides have meshes (a face toward a missing chunk may not draw).
+    fn occlusion_cull(
+        &self,
+        cam: &Camera,
+        aspect: f32,
+        chunks: &[OpaqueDraw<'_>],
+        visible: &mut HashSet<(i32, i32, i32)>,
+    ) {
+        let feet = [cam.pos[0], cam.pos[2]].map(|v| (v.floor() as i32).div_euclid(16));
+        let mut masks: HashMap<(i32, i32), u32> = HashMap::with_capacity(visible.len());
+        for &(cx, sy, cz) in visible.iter() {
+            *masks.entry((cx, cz)).or_default() |= 1 << sy;
+        }
+        let (ops, tested) = self.cull_ops(feet, &masks, chunks);
+        let hidden = crate::occlude::cull(view_proj(cam, aspect), cam.pos.map(|v| v as f32), &ops);
+        for (key, _) in tested.iter().zip(hidden).filter(|(_, h)| *h) {
+            visible.remove(key);
+        }
+    }
+
+    /// The near to far [`crate::occlude::Op`]s of `chunks` (see [`Self::occlusion_cull`]) and the section of each test.
+    fn cull_ops(
+        &self,
+        feet: [i32; 2],
+        masks: &HashMap<(i32, i32), u32>,
+        chunks: &[OpaqueDraw<'_>],
+    ) -> (Vec<crate::occlude::Op>, Vec<(i32, i32, i32)>) {
+        use crate::occlude::Op;
+        let (mut ops, mut tested) = (Vec::new(), Vec::new());
+        for &((cx, cz), ..) in chunks {
+            let Some(&shown) = masks.get(&(cx, cz)) else {
+                continue;
+            };
+            let (x, z) = (cx as f32 * 16.0, cz as f32 * 16.0);
+            let mesh = &self.meshes[&(cx, cz)];
+            for (sy, [lo, hi]) in mesh.bounds.iter().enumerate() {
+                if shown >> sy & 1 == 1 && mesh.sections[sy] < mesh.sections[sy + 1] {
+                    ops.push(Op::Test(
+                        [x + lo[0], lo[1], z + lo[2]],
+                        [x + hi[0], hi[1], z + hi[2]],
+                    ));
+                    tested.push((cx, sy as i32, cz));
+                }
+            }
+            let sides = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+            if !sides
+                .iter()
+                .all(|d| self.meshes.contains_key(&(cx + d.0, cz + d.1)))
+            {
+                continue;
+            }
+            // The 2 x 2 column areas only near the eye, where they cover whole buffer pixels.
+            let first = if (cx - feet[0]).abs().max((cz - feet[1]).abs()) <= FINE_SOLIDS {
+                0
+            } else {
+                64
+            };
+            for (&run, &(_, at, size)) in mesh.solid[first..]
+                .iter()
+                .zip(&crate::mesh::SOLID_AREAS[first..])
+            {
+                if let Some((bottom, high)) = shown_span(run, shown) {
+                    let (x0, z0) = (x + f32::from(at[0]), z + f32::from(at[1]));
+                    let (x1, z1) = (x0 + f32::from(size[0]), z0 + f32::from(size[1]));
+                    ops.push(Op::Solid([x0, bottom as f32, z0], [x1, high as f32, z1]));
+                }
+            }
+        }
+        (ops, tested)
     }
 
     /// `setupTerrain`'s flood fill: sections hidden behind opaque terrain do not draw. The grid covers every
@@ -2226,12 +2323,13 @@ impl Renderer {
         self.axes.write(&self.queue, cam, (w, h));
         // `setupTerrain`'s frustum test: a section draws when its box meets the view frustum.
         let frustum = crate::cull::Frustum::new(cam, w as f32 / h as f32, 1024.0);
-        let visible = self.visible_sections(cam, &frustum);
+        let mut visible = self.visible_sections(cam, &frustum);
+        let near = self.opaque_near(cam);
+        self.occlusion_cull(cam, w as f32 / h as f32, &near, &mut visible);
         let shown = |(cx, cz): (i32, i32), sy: usize| visible.contains(&(cx, sy as i32, cz));
         // The workers draw the opaque chunks while this thread builds the rest of the frame.
         if let Some(s) = &self.split {
-            let chunks = self.opaque_near(cam).into_iter();
-            s.submit(bytemuck::bytes_of(&globals), chunks, shown);
+            s.submit(bytemuck::bytes_of(&globals), near.into_iter(), shown);
         }
         let Some((frame, view)) = self.acquire() else {
             // The workers' readbacks must be unmapped before the next frame maps them again.

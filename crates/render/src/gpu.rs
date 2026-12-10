@@ -75,6 +75,11 @@ struct GpuMesh {
 /// Chunk rings around the eye whose occlusion solids include the 2 x 2 column areas.
 const FINE_SOLIDS: i32 = 4;
 
+/// Whether `p` lies in the box `min..max` (half-open).
+fn inside(p: [f32; 3], min: [f32; 3], max: [f32; 3]) -> bool {
+    (0..3).all(|a| min[a] <= p[a] && p[a] < max[a])
+}
+
 /// The top part of the height run `[low, high)` that lies in a run of shown sections (bit `sy` of `shown`),
 /// or `None` when its top section does not draw.
 fn shown_span([low, high]: [u8; 2], shown: u32) -> Option<(i32, i32)> {
@@ -1181,7 +1186,12 @@ impl Renderer {
         for &(cx, sy, cz) in visible.iter() {
             *masks.entry((cx, cz)).or_default() |= 1 << sy;
         }
-        let (ops, tested) = self.cull_ops(feet, &masks, chunks);
+        let (ops, tested) = self.cull_ops(
+            [cam.pos[0], cam.pos[1], cam.pos[2]].map(|v| v as f32),
+            feet,
+            &masks,
+            chunks,
+        );
         let hidden = crate::occlude::cull(view_proj(cam, aspect), cam.pos.map(|v| v as f32), &ops);
         for (key, _) in tested.iter().zip(hidden).filter(|(_, h)| *h) {
             visible.remove(key);
@@ -1191,6 +1201,7 @@ impl Renderer {
     /// The near to far [`crate::occlude::Op`]s of `chunks` (see [`Self::occlusion_cull`]) and the section of each test.
     fn cull_ops(
         &self,
+        eye: [f32; 3],
         feet: [i32; 2],
         masks: &HashMap<(i32, i32), u32>,
         chunks: &[OpaqueDraw<'_>],
@@ -1232,7 +1243,15 @@ impl Renderer {
                 if let Some((bottom, high)) = shown_span(run, shown) {
                     let (x0, z0) = (x + f32::from(at[0]), z + f32::from(at[1]));
                     let (x1, z1) = (x0 + f32::from(size[0]), z0 + f32::from(size[1]));
-                    ops.push(Op::Solid([x0, bottom as f32, z0], [x1, high as f32, z1]));
+                    let (low, high) = (bottom as f32, high as f32);
+                    // Vanilla draws through view-opaque blocks when the eye is inside one (spectator), so those boxes
+                    // hide nothing: a face between the eye and the box may not draw.
+                    // Vanilla draws through view-opaque blocks when the eye is inside one (spectator), so those boxes
+                    // hide nothing: a face between the eye and the box may not draw.
+                    if inside(eye, [x0, low, z0], [x1, high, z1]) {
+                        return (Vec::new(), Vec::new());
+                    }
+                    ops.push(Op::Solid([x0, low, z0], [x1, high, z1]));
                 }
             }
         }

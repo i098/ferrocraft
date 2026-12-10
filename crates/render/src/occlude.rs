@@ -157,13 +157,10 @@ impl Band {
         }
         let sign = area.signum();
         let (left, right, [top, bottom]) = edges(&s, sign, [lo[1].max(0.0), hi[1].min(H as f32)]);
-        let first = (top.max(0.0) as usize).div_ceil(BANDS) * BANDS + self.band;
-        let first = if first >= BANDS && first - BANDS >= top as usize {
-            first - BANDS
-        } else {
-            first
-        };
-        let last = (bottom.ceil().max(0.0) as usize).min(H);
+        // A level edge gives a fractional row bound: the row that holds it is covered only in part, so skip it.
+        let first = top.max(0.0).ceil() as usize;
+        let first = first + (self.band + BANDS - first % BANDS) % BANDS;
+        let last = (bottom.floor().max(0.0) as usize).min(H);
         for y in (first..last).step_by(BANDS) {
             let cy = y as f32 + 0.5;
             let from = left.iter().fold(0.0f32, |f, &(p, q)| f.max(p + q * cy));

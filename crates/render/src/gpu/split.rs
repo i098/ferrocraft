@@ -25,6 +25,9 @@ struct Worker {
     pipe: wgpu::RenderPipeline,
     color: wgpu::Texture,
     depth: wgpu::Texture,
+    /// Depth 1.0 everywhere, copied over `depth` before each frame: on lavapipe a copy costs less
+    /// than a depth clear in the pass, which the rasterizer threads do tile by tile.
+    far: wgpu::Texture,
     /// Color rows, then depth rows, `row` bytes each.
     readback: wgpu::Buffer,
 }
@@ -114,7 +117,8 @@ impl Split {
         self.size = size;
         self.row = row_bytes(size.0);
         for w in &mut self.workers {
-            (w.color, w.depth, w.readback) = worker_targets(&w.device, self.format, size);
+            (w.color, w.depth, w.far, w.readback) =
+                worker_targets(&w.device, &w.queue, self.format, size);
         }
         (self.color, self.depth, self.merged, self.composite_group) =
             composite_targets(main, &self.composite_layout, self.format, size);
@@ -144,7 +148,15 @@ impl Split {
         let mut encoders: Vec<_> = self
             .workers
             .iter()
-            .map(|w| w.device.create_command_encoder(&Default::default()))
+            .map(|w| {
+                let mut enc = w.device.create_command_encoder(&Default::default());
+                enc.copy_texture_to_texture(
+                    w.far.as_image_copy(),
+                    w.depth.as_image_copy(),
+                    extent(self.size.0, self.size.1),
+                );
+                enc
+            })
             .collect();
         {
             let mut passes: Vec<_> = self
@@ -291,7 +303,7 @@ impl Worker {
         let view = atlas.create_view(&Default::default());
         let group = bind_group(&device, &layout, &globals, &sampler, &view);
         let pipe = opaque_pipeline(&device, &layout, format);
-        let (color, depth, readback) = worker_targets(&device, format, size);
+        let (color, depth, far, readback) = worker_targets(&device, &queue, format, size);
         Some(Worker {
             device,
             queue,
@@ -303,6 +315,7 @@ impl Worker {
             pipe,
             color,
             depth,
+            far,
             readback,
         })
     }
@@ -317,14 +330,16 @@ impl Worker {
                     view: &color,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        // `merge` takes a color only where the depth is below 1.0, so stale colors
+                        // need no clear; on lavapipe a clear costs a pass over every tile.
+                        load: wgpu::LoadOp::Load,
                         store: wgpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &depth,
                     depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
+                        load: wgpu::LoadOp::Load,
                         store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
@@ -395,9 +410,10 @@ fn texture(
 
 fn worker_targets(
     device: &wgpu::Device,
+    queue: &wgpu::Queue,
     format: wgpu::TextureFormat,
     size: (u32, u32),
-) -> (wgpu::Texture, wgpu::Texture, wgpu::Buffer) {
+) -> (wgpu::Texture, wgpu::Texture, wgpu::Texture, wgpu::Buffer) {
     let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("worker readback"),
@@ -405,9 +421,27 @@ fn worker_targets(
         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
+    let far = texture(device, size, DEPTH, usage);
+    let mut enc = device.create_command_encoder(&Default::default());
+    enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: None,
+        color_attachments: &[],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &far.create_view(&Default::default()),
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(1.0),
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+    });
+    queue.submit([enc.finish()]);
     (
         texture(device, size, format, usage),
-        texture(device, size, DEPTH, usage),
+        texture(device, size, DEPTH, usage | wgpu::TextureUsages::COPY_DST),
+        far,
         readback,
     )
 }

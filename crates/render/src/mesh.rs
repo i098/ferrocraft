@@ -68,8 +68,9 @@ pub struct Meshes {
     pub vis: [u64; 16],
     /// Bit `sy` is set when section `sy` drew a block (vanilla `!CompiledChunk.isEmpty()`).
     pub drawn: u16,
-    /// Opaque index offset where each section starts, then the end: section `sy` is `sections[sy]..sections[sy + 1]`.
-    pub sections: [u32; 17],
+    /// Opaque index offsets by facing group, then section: group `g` (see [`FACE_GROUPS`]) of section `sy` is
+    /// `sections[g][sy]..sections[g][sy + 1]`, and group `g + 1` starts where group `g` ends.
+    pub sections: [[u32; 17]; FACE_GROUPS],
 }
 
 /// The chunk to mesh plus its eight neighbours (when loaded), row by row over `dz` then `dx` in `-1..=1`, skipping the chunk itself.
@@ -292,9 +293,10 @@ pub(crate) fn mesh(
         out: Meshes::default(),
     };
     let quads = |m: &Mesher| m.out.opaque.indices.len() + m.out.water.indices.len();
+    let mut starts = [0u32; 17];
     for y in 0..HEIGHT as i32 {
         if y & 15 == 0 {
-            m.out.sections[(y >> 4) as usize] = m.out.opaque.indices.len() as u32;
+            starts[(y >> 4) as usize] = m.out.opaque.indices.len() as u32;
         }
         let before = quads(&m);
         for z in 0..16 {
@@ -307,7 +309,8 @@ pub(crate) fn mesh(
         }
         m.out.drawn |= u16::from(quads(&m) > before) << (y >> 4);
     }
-    m.out.sections[16] = m.out.opaque.indices.len() as u32;
+    starts[16] = m.out.opaque.indices.len() as u32;
+    m.out.sections = group_by_facing(&mut m.out.opaque, &starts);
     let vis = std::array::from_fn(|sy| {
         crate::cull::section_visibility(|x, y, z| {
             m.opaque(hood.block(x as i32, (sy * 16 + y) as i32, z as i32))
@@ -316,6 +319,62 @@ pub(crate) fn mesh(
     m.out.vis = vis;
     m.out.light = Some(m.light);
     m.out
+}
+
+/// Opaque quad groups: 0 to 5 hold the quads whose two triangles face one `EnumFacing` (down, up, north, south,
+/// west, east), 6 every other quad. Back faces are culled, so a draw can skip a group the eye is behind.
+pub const FACE_GROUPS: usize = 7;
+
+/// Reorders the quads of `mesh` facing group first, section second (stable inside each), and returns the offsets
+/// of [`Meshes::sections`]; `starts` holds the section offsets of the quads in their current order.
+fn group_by_facing(mesh: &mut MeshData, starts: &[u32; 17]) -> [[u32; 17]; FACE_GROUPS] {
+    let idx = &mesh.indices;
+    let normal = |t: &[u32]| {
+        let p = |i: usize| mesh.vertices[t[i] as usize].pos;
+        let (a, b, c) = (p(0), p(1), p(2));
+        let (u, v) = ([0, 1, 2].map(|i| b[i] - a[i]), [0, 1, 2].map(|i| c[i] - a[i]));
+        [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ]
+    };
+    let mut keys = Vec::with_capacity(idx.len() / 6);
+    for sy in 0..16 {
+        for q in idx[starts[sy] as usize..starts[sy + 1] as usize].chunks_exact(6) {
+            let group = match (axis_facing(normal(&q[..3])), axis_facing(normal(&q[3..]))) {
+                (Some(a), Some(b)) if a == b => a,
+                _ => FACE_GROUPS - 1,
+            };
+            keys.push(group * 16 + sy);
+        }
+    }
+    // Counting sort: `at[k]` is where bucket `k` (group * 16 + section) starts.
+    let mut at = [0u32; FACE_GROUPS * 16 + 1];
+    for &k in &keys {
+        at[k + 1] += 6;
+    }
+    for k in 1..at.len() {
+        at[k] += at[k - 1];
+    }
+    let sections = std::array::from_fn(|g| std::array::from_fn(|sy| at[g * 16 + sy]));
+    let mut sorted = vec![0; idx.len()];
+    for (q, k) in idx.chunks_exact(6).zip(keys) {
+        let i = at[k] as usize;
+        sorted[i..i + 6].copy_from_slice(q);
+        at[k] += 6;
+    }
+    mesh.indices = sorted;
+    sections
+}
+
+/// The `EnumFacing` a triangle with normal `n` (counter-clockwise front) faces, `None` when it is not axis-aligned.
+fn axis_facing(n: [f32; 3]) -> Option<usize> {
+    let axis = (0..3).max_by(|&i, &j| n[i].abs().total_cmp(&n[j].abs()))?;
+    let len = n[axis].abs();
+    let aligned = len > 0.0 && (0..3).all(|i| i == axis || n[i].abs() <= len * 1e-4);
+    // x is west/east (4, 5), y down/up (0, 1), z north/south (2, 3).
+    aligned.then(|| [4, 0, 2][axis] + usize::from(n[axis] > 0.0))
 }
 
 impl Mesher<'_> {
@@ -1088,6 +1147,23 @@ mod tests {
             smooth,
             true,
         )
+    }
+
+    #[test]
+    fn block_faces_group_by_the_facing_they_show() {
+        let mut c = vec![0; 16 * 16 * HEIGHT];
+        c[index(5, 70, 5)] = 1 << 4;
+        let m = mesh(&c, [None; 8]);
+        let s = m.sections;
+        for g in 0..6 {
+            assert_eq!(s[g][16] - s[g][0], 6, "group {g}: {s:?}");
+        }
+        assert_eq!(s[6][16], s[6][0], "{s:?}");
+        let quad = |g: usize| &m.opaque.indices[s[g][4] as usize..s[g][5] as usize];
+        let v = |i: &u32| m.opaque.vertices[*i as usize].pos;
+        assert!(quad(1).iter().all(|i| v(i)[1] == 71.0), "up is the top face");
+        assert!(quad(4).iter().all(|i| v(i)[0] == 5.0), "west is the -x face");
+        assert!(quad(3).iter().all(|i| v(i)[2] == 6.0), "south is the +z face");
     }
 
     #[test]

@@ -139,7 +139,7 @@ impl Split {
         &self,
         globals: &[u8],
         chunks: impl Iterator<Item = OpaqueDraw<'a>>,
-        shown: impl Fn((i32, i32), usize) -> bool,
+        shown: impl Fn((i32, i32), usize, usize) -> bool,
     ) {
         let mut encoders: Vec<_> = self
             .workers
@@ -154,8 +154,8 @@ impl Split {
                 .map(|(w, enc)| w.begin(enc))
                 .collect();
             for (key, mesh, sections) in chunks {
-                draw_sections(&mut passes[self.worker_of(key)], mesh, sections, |sy| {
-                    shown(key, sy)
+                draw_sections(&mut passes[self.worker_of(key)], mesh, sections, |g, sy| {
+                    shown(key, g, sy)
                 });
             }
         }

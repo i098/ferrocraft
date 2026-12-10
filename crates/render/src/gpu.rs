@@ -72,8 +72,10 @@ struct GpuMesh {
     count: u32,
 }
 
-/// An opaque chunk draw: chunk key, mesh, and the index ranges of its 16 sections.
-type OpaqueDraw<'a> = ((i32, i32), &'a GpuMesh, &'a [u32; 17]);
+/// An opaque chunk draw: chunk key, mesh, and the index ranges of its facing groups and sections.
+type OpaqueDraw<'a> = ((i32, i32), &'a GpuMesh, &'a Sections);
+/// See [`crate::mesh::Meshes::sections`].
+type Sections = [[u32; 17]; crate::mesh::FACE_GROUPS];
 
 #[derive(Default)]
 struct ChunkMesh {
@@ -84,8 +86,8 @@ struct ChunkMesh {
     light: Option<crate::light::Light>,
     vis: [u64; 16],
     drawn: u16,
-    /// Opaque index range of each section, see [`crate::mesh::Meshes::sections`].
-    sections: [u32; 17],
+    /// Opaque index range of each facing group and section, see [`crate::mesh::Meshes::sections`].
+    sections: Sections,
 }
 
 /// What a held compass or clock needs to pick another strip frame.
@@ -2227,7 +2229,9 @@ impl Renderer {
         // `setupTerrain`'s frustum test: a section draws when its box meets the view frustum.
         let frustum = crate::cull::Frustum::new(cam, w as f32 / h as f32, 1024.0);
         let visible = self.visible_sections(cam, &frustum);
-        let shown = |(cx, cz): (i32, i32), sy: usize| visible.contains(&(cx, sy as i32, cz));
+        let shown = |(cx, cz): (i32, i32), g: usize, sy: usize| {
+            faces_eye(g, [cx, sy as i32, cz], cam.pos) && visible.contains(&(cx, sy as i32, cz))
+        };
         // The workers draw the opaque chunks while this thread builds the rest of the frame.
         if let Some(s) = &self.split {
             let chunks = self.opaque_near(cam).into_iter();
@@ -2382,7 +2386,7 @@ impl Renderer {
                 pass.set_pipeline(&self.opaque_pipe);
             } else {
                 for (k, g, sections) in self.opaque_near(cam) {
-                    draw_sections(&mut pass, g, sections, |sy| shown(k, sy));
+                    draw_sections(&mut pass, g, sections, |f, sy| shown(k, f, sy));
                 }
             }
             let in_view = |(cx, cz): (i32, i32), y: [f64; 2]| {
@@ -3310,28 +3314,50 @@ fn draw_mesh<'a>(pass: &mut wgpu::RenderPass<'a>, m: &'a GpuMesh) {
     pass.draw_indexed(0..m.count, 0, 0..1);
 }
 
-/// Draws the sections of `m` that `shown` keeps, merging adjacent ones into one call.
+/// Draws the facing groups and sections of `m` that `shown(group, section)` keeps, merging adjacent ranges into one call.
 fn draw_sections(
     pass: &mut wgpu::RenderPass<'_>,
     m: &GpuMesh,
-    sections: &[u32; 17],
-    shown: impl Fn(usize) -> bool,
+    sections: &Sections,
+    shown: impl Fn(usize, usize) -> bool,
 ) {
     pass.set_vertex_buffer(0, m.vertices.slice(..));
     pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
-    let mut sy = 0;
-    while sy < 16 {
-        if !shown(sy) {
-            sy += 1;
-            continue;
+    let mut run: Option<std::ops::Range<u32>> = None;
+    for (g, starts) in sections.iter().enumerate() {
+        for sy in 0..16 {
+            let r = starts[sy]..starts[sy + 1];
+            // An empty range neither draws nor breaks the run.
+            if r.is_empty() || !shown(g, sy) {
+                continue;
+            }
+            match &mut run {
+                Some(p) if p.end == r.start => p.end = r.end,
+                _ => {
+                    if let Some(p) = run.replace(r) {
+                        pass.draw_indexed(p, 0, 0..1);
+                    }
+                }
+            }
         }
-        let start = sy;
-        while sy < 16 && shown(sy) {
-            sy += 1;
-        }
-        if sections[sy] > sections[start] {
-            pass.draw_indexed(sections[start]..sections[sy], 0, 0..1);
-        }
+    }
+    if let Some(p) = run {
+        pass.draw_indexed(p, 0, 0..1);
+    }
+}
+
+/// Whether quads of facing group `g` (see [`crate::mesh::FACE_GROUPS`]) in section `[cx, sy, cz]` can face the
+/// eye at `eye`. Back faces are culled, so a facing whose planes all lie behind the eye draws nothing; the one
+/// block of margin covers models past their block and the view bobbing.
+fn faces_eye(g: usize, section: [i32; 3], eye: [f64; 3]) -> bool {
+    let Some(&axis) = [1, 1, 2, 2, 0, 0].get(g) else {
+        return true;
+    };
+    let low = f64::from(section[axis] * 16);
+    if g % 2 == 1 {
+        eye[axis] > low - 1.0
+    } else {
+        eye[axis] < low + 17.0
     }
 }
 

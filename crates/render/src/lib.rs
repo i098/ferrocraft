@@ -30,6 +30,7 @@ pub use mesh::view_opaque;
 mod mesher;
 mod mip;
 mod models;
+mod occlude;
 mod panorama;
 mod particles;
 mod post;

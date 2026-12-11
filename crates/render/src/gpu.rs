@@ -100,6 +100,9 @@ type OpaqueDraw<'a> = ((i32, i32), &'a GpuMesh, &'a [u32; 17]);
 
 #[derive(Default)]
 struct ChunkMesh {
+    /// The opaque mesh is on the main device: always without split devices, else for a chunk
+    /// that was near the eye at upload, see `split::near`.
+    main: bool,
     opaque: Option<GpuMesh>,
     water: Option<GpuMesh>,
     /// Quad order of `water`, resorted as the camera moves.
@@ -340,6 +343,9 @@ pub struct Renderer {
     screenshot: Option<(u32, u32, Vec<u8>)>,
     /// Worker devices that draw the opaque chunks on a software adapter.
     split: Option<split::Split>,
+    /// The eye chunk of the last `flush_meshes`: a move to another chunk remeshes the chunks
+    /// that change between the main and the split devices.
+    eye_chunk: (i32, i32),
 }
 
 #[repr(C)]
@@ -659,6 +665,7 @@ impl Renderer {
             screenshot_requested: false,
             screenshot: None,
             split: None,
+            eye_chunk: (0, 0),
             presenting: None,
         }
     }
@@ -1075,6 +1082,14 @@ impl Renderer {
             (cam.pos[0] / 16.0).floor() as i32,
             (cam.pos[2] / 16.0).floor() as i32,
         );
+        if self.split.is_some() && near != self.eye_chunk {
+            self.eye_chunk = near;
+            let moved = self
+                .meshes
+                .iter()
+                .filter(|(k, m)| m.main != split::near(**k, near));
+            self.dirty.extend(moved.map(|(k, _)| *k));
+        }
         let wait = matches!(self.target, Target::Offscreen { .. });
         let start = std::time::Instant::now();
         let budget = UPLOAD_BUDGET.max((start - self.last_flush) / 4);
@@ -1109,18 +1124,20 @@ impl Renderer {
         }
         self.pending.remove(&done.key);
         let (cx, cz) = done.key;
+        let eye = [cam[0], cam[2]].map(|v| (v / 16.0).floor() as i32);
+        let worker = self
+            .split
+            .as_ref()
+            .and_then(|s| s.device(done.key, (eye[0], eye[1])));
         let mut m = done.meshes;
         let origin = [cx as f32 * 16.0, 0.0, cz as f32 * 16.0];
         let order = (!m.water.is_empty()).then(|| crate::sort::QuadOrder::new(&m.water));
         if let Some(order) = &order {
             m.water.indices = order.far_to_near(chunk_relative(cam, origin));
         }
-        let opaque = self
-            .split
-            .as_ref()
-            .map_or(&self.device, |s| s.device(done.key));
         let mesh = ChunkMesh {
-            opaque: Self::upload_mesh_on(opaque, m.opaque, origin),
+            opaque: Self::upload_mesh_on(worker.unwrap_or(&self.device), m.opaque, origin),
+            main: worker.is_none(),
             water: self.upload_mesh(m.water, origin),
             order,
             light: m.light,
@@ -2351,7 +2368,7 @@ impl Renderer {
             s.submit(
                 bytemuck::bytes_of(&globals),
                 &globals.view_proj,
-                near.into_iter(),
+                near.into_iter().filter(|d| !self.meshes[&d.0].main),
                 shown,
             );
         }
@@ -2502,8 +2519,9 @@ impl Renderer {
                 s.draw(&mut pass);
                 pass.set_bind_group(0, &self.world_group, &[]);
                 pass.set_pipeline(&self.opaque_pipe);
-            } else {
-                for (k, g, sections) in self.opaque_near(cam) {
+            }
+            for (k, g, sections) in self.opaque_near(cam) {
+                if self.meshes[&k].main {
                     draw_sections(&mut pass, g, sections, |sy| shown(k, sy));
                 }
             }

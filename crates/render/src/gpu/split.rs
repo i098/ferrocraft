@@ -24,6 +24,18 @@ fn is_empty(a: Rect) -> bool {
     a[0] >= a[2] || a[1] >= a[3]
 }
 
+/// Width in chunks of the square blocks that `Split::worker_of` hands out.
+const BLOCK: i32 = 4;
+
+/// Chunks at most this many chunks from the eye chunk draw on the main device: they cover most of
+/// the window, and on a worker they make its screen box the whole window (issue #1153).
+const NEAR: i32 = 2;
+
+/// Chunk `key` is near the eye chunk `eye`, see [`NEAR`].
+pub(super) fn near(key: (i32, i32), eye: (i32, i32)) -> bool {
+    (key.0 - eye.0).abs().max((key.1 - eye.1).abs()) <= NEAR
+}
+
 fn union(a: Rect, b: Rect) -> Rect {
     [
         a[0].min(b[0]),
@@ -124,14 +136,17 @@ impl Split {
         })
     }
 
-    /// The device that owns the opaque mesh of chunk `key`.
-    pub(super) fn device(&self, key: (i32, i32)) -> &wgpu::Device {
-        &self.workers[self.worker_of(key)].device
+    /// The worker device that owns the opaque mesh of chunk `key` while the eye is in chunk
+    /// `eye`; `None` for a chunk near the eye, which the main device owns.
+    pub(super) fn device(&self, key: (i32, i32), eye: (i32, i32)) -> Option<&wgpu::Device> {
+        (!near(key, eye)).then(|| &self.workers[self.worker_of(key)].device)
     }
 
     fn worker_of(&self, (cx, cz): (i32, i32)) -> usize {
-        // Neighbouring chunks go to different workers, so each gets a share of any view.
-        (cx + 3 * cz).rem_euclid(self.workers.len() as i32) as usize
+        // A worker owns blocks of BLOCK x BLOCK chunks, so its far chunks fall in a smaller screen
+        // box; neighbouring blocks go to different workers to share any view.
+        let (bx, bz) = (cx.div_euclid(BLOCK), cz.div_euclid(BLOCK));
+        (bx + 3 * bz).rem_euclid(self.workers.len() as i32) as usize
     }
 
     /// Follows a new target size.

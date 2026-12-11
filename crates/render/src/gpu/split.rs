@@ -185,6 +185,7 @@ impl Split {
         &self,
         globals: &[u8],
         view_proj: &[[f32; 4]; 4],
+        eye: usize,
         chunks: impl Iterator<Item = OpaqueDraw<'a>>,
         shown: impl Fn((i32, i32), usize) -> bool,
     ) {
@@ -207,7 +208,7 @@ impl Split {
                 let pass = w.begin(&mut enc);
                 (enc, pass)
             });
-            draw_sections(pass, mesh, sections, |sy| drawn >> sy & 1 == 1);
+            draw_sections(pass, mesh, sections, eye, |sy| drawn >> sy & 1 == 1);
             // One block of margin: fences, walls and offset plants reach past their section.
             let (x, z) = (key.0 as f32 * 16.0 - 1.0, key.1 as f32 * 16.0 - 1.0);
             let lo = drawn.trailing_zeros() as f32 * 16.0 - 1.0;

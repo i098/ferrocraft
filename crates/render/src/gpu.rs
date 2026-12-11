@@ -2363,11 +2363,13 @@ impl Renderer {
         let near = self.opaque_near(cam);
         self.occlusion_cull(cam, w as f32 / h as f32, &near, &mut visible);
         let shown = |(cx, cz): (i32, i32), sy: usize| visible.contains(&(cx, sy as i32, cz));
+        let eye = (cam.pos[1] / 16.0).clamp(0.0, 15.0) as usize;
         // The workers draw the opaque chunks while this thread builds the rest of the frame.
         if let Some(s) = &self.split {
             s.submit(
                 bytemuck::bytes_of(&globals),
                 &globals.view_proj,
+                eye,
                 near.into_iter().filter(|d| !self.meshes[&d.0].main),
                 shown,
             );
@@ -2522,7 +2524,7 @@ impl Renderer {
             }
             for (k, g, sections) in self.opaque_near(cam) {
                 if self.meshes[&k].main {
-                    draw_sections(&mut pass, g, sections, |sy| shown(k, sy));
+                    draw_sections(&mut pass, g, sections, eye, |sy| shown(k, sy));
                 }
             }
             let in_view = |(cx, cz): (i32, i32), y: [f64; 2]| {
@@ -3450,16 +3452,19 @@ fn draw_mesh<'a>(pass: &mut wgpu::RenderPass<'a>, m: &'a GpuMesh) {
     pass.draw_indexed(0..m.count, 0, 0..1);
 }
 
-/// Draws the sections of `m` that `shown` keeps, merging adjacent ones into one call.
+/// Draws the sections of `m` that `shown` keeps, near to far from the eye's section `eye`,
+/// so the depth test drops hidden fragments: upward with adjacent sections merged into one
+/// call, then downward one call per section.
 fn draw_sections(
     pass: &mut wgpu::RenderPass<'_>,
     m: &GpuMesh,
     sections: &[u32; 17],
+    eye: usize,
     shown: impl Fn(usize) -> bool,
 ) {
     pass.set_vertex_buffer(0, m.vertices.slice(..));
     pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
-    let mut sy = 0;
+    let mut sy = eye;
     while sy < 16 {
         if !shown(sy) {
             sy += 1;
@@ -3471,6 +3476,11 @@ fn draw_sections(
         }
         if sections[sy] > sections[start] {
             pass.draw_indexed(sections[start]..sections[sy], 0, 0..1);
+        }
+    }
+    for sy in (0..eye).rev().filter(|&sy| shown(sy)) {
+        if sections[sy + 1] > sections[sy] {
+            pass.draw_indexed(sections[sy]..sections[sy + 1], 0, 0..1);
         }
     }
 }

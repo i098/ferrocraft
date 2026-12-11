@@ -2348,7 +2348,7 @@ impl Renderer {
         let shown = |(cx, cz): (i32, i32), sy: usize| visible.contains(&(cx, sy as i32, cz));
         // The workers draw the opaque chunks while this thread builds the rest of the frame.
         if let Some(s) = &self.split {
-            s.submit(bytemuck::bytes_of(&globals), near.into_iter(), shown);
+            s.submit(bytemuck::bytes_of(&globals), &globals.view_proj, near.into_iter(), shown);
         }
         let Some((frame, view)) = self.acquire() else {
             // The workers' readbacks must be unmapped before the next frame maps them again.

@@ -25,7 +25,12 @@ fn is_empty(a: Rect) -> bool {
 }
 
 fn union(a: Rect, b: Rect) -> Rect {
-    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+    [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[2].max(b[2]),
+        a[3].max(b[3]),
+    ]
 }
 
 /// A device that draws a share of the opaque chunks.
@@ -169,42 +174,45 @@ impl Split {
         shown: impl Fn((i32, i32), usize) -> bool,
     ) {
         let mut areas = vec![EMPTY; self.workers.len()];
-        let mut encoders: Vec<_> = self
-            .workers
-            .iter()
-            .map(|w| w.device.create_command_encoder(&Default::default()))
-            .collect();
-        {
-            let mut passes: Vec<_> = self
-                .workers
-                .iter()
-                .zip(&mut encoders)
-                .map(|(w, enc)| w.begin(enc))
-                .collect();
-            for (key, mesh, sections) in chunks {
-                let i = self.worker_of(key);
-                let drawn = Cell::new(0u32);
-                draw_sections(&mut passes[i], mesh, sections, |sy| {
-                    let s = shown(key, sy);
-                    if s && sections[sy + 1] > sections[sy] {
-                        drawn.set(drawn.get() | 1 << sy);
-                    }
-                    s
-                });
-                let d = drawn.get();
-                if d != 0 {
-                    let (x, z) = (key.0 as f32 * 16.0, key.1 as f32 * 16.0);
-                    let lo = d.trailing_zeros() as f32 * 16.0;
-                    let hi = (32 - d.leading_zeros()) as f32 * 16.0;
-                    let a = screen_rect(view_proj, [x, lo, z], [x + 16.0, hi, z + 16.0], self.size);
-                    areas[i] = union(areas[i], a);
-                }
+        // A worker gets a render pass only when it draws.
+        let mut work: Vec<Option<(wgpu::CommandEncoder, wgpu::RenderPass<'static>)>> =
+            self.workers.iter().map(|_| None).collect();
+        for (key, mesh, sections) in chunks {
+            let drawn = (0..16).fold(0u32, |d, sy| {
+                let s = shown(key, sy) && sections[sy + 1] > sections[sy];
+                d | u32::from(s) << sy
+            });
+            if drawn == 0 {
+                continue;
             }
+            let i = self.worker_of(key);
+            let (_, pass) = work[i].get_or_insert_with(|| {
+                let w = &self.workers[i];
+                let mut enc = w.device.create_command_encoder(&Default::default());
+                let pass = w.begin(&mut enc);
+                (enc, pass)
+            });
+            draw_sections(pass, mesh, sections, |sy| drawn >> sy & 1 == 1);
+            let (x, z) = (key.0 as f32 * 16.0, key.1 as f32 * 16.0);
+            let lo = drawn.trailing_zeros() as f32 * 16.0;
+            let hi = (32 - drawn.leading_zeros()) as f32 * 16.0;
+            let a = screen_rect(view_proj, [x, lo, z], [x + 16.0, hi, z + 16.0], self.size);
+            areas[i] = union(areas[i], a);
         }
         self.area.set(areas.iter().copied().fold(EMPTY, union));
-        for ((w, mut enc), area) in self.workers.iter().zip(encoders).zip(areas) {
+        for ((w, work), area) in self.workers.iter().zip(work).zip(areas) {
             w.area.set(area);
+            let Some((mut enc, pass)) = work else {
+                // A device with no submission never frees the memory of its last frames.
+                w.queue.submit([w
+                    .device
+                    .create_command_encoder(&Default::default())
+                    .finish()]);
+                continue;
+            };
+            drop(pass);
             if is_empty(area) {
+                w.queue.submit([enc.finish()]);
                 continue;
             }
             w.queue.write_buffer(&w.globals, 0, globals);
@@ -230,7 +238,10 @@ impl Split {
             .enumerate()
             {
                 enc.copy_texture_to_buffer(
-                    wgpu::TexelCopyTextureInfo { aspect, ..at(texture) },
+                    wgpu::TexelCopyTextureInfo {
+                        aspect,
+                        ..at(texture)
+                    },
                     wgpu::TexelCopyBufferInfo {
                         buffer: &w.readback,
                         layout: self.layout(i as u64 * self.half() + self.offset(area)),
@@ -246,7 +257,7 @@ impl Split {
     /// Waits for the workers, keeps the nearest of their fragments for each pixel of their areas,
     /// and uploads that color and depth to the main device.
     pub(super) fn collect(&self, main: &wgpu::Device, queue: &wgpu::Queue) {
-        // A worker that skipped the frame still frees its dropped encoder here.
+        // Every worker submitted this frame; the poll frees what its finished frames held.
         for w in &self.workers {
             w.device.poll(wgpu::Maintain::Wait);
         }
@@ -270,7 +281,10 @@ impl Split {
             let size = wgpu::BufferSize::new(len);
             let out = size.and_then(|size| {
                 let color = queue.write_buffer_with(&self.merged, start, size)?;
-                Some((color, queue.write_buffer_with(&self.merged, half + start, size)?))
+                Some((
+                    color,
+                    queue.write_buffer_with(&self.merged, half + start, size)?,
+                ))
             });
             if let Some((mut color, mut depth)) = out {
                 // One thread per band of rows: one thread alone takes several ms for a frame.
@@ -497,7 +511,10 @@ fn screen_rect(
     let clip: [[f32; 4]; 8] = std::array::from_fn(|i| {
         let p = [0, 1, 2].map(|a| if i >> a & 1 == 0 { min[a] } else { max[a] });
         std::array::from_fn(|r| {
-            view_proj[0][r] * p[0] + view_proj[1][r] * p[1] + view_proj[2][r] * p[2] + view_proj[3][r]
+            view_proj[0][r] * p[0]
+                + view_proj[1][r] * p[1]
+                + view_proj[2][r] * p[2]
+                + view_proj[3][r]
         })
     });
     // wgpu clips at z = 0: keep the corners in front, and the points where edges cross it.
@@ -506,7 +523,11 @@ fn screen_rect(
         if a[2] >= 0.0 {
             points.push(*a);
         }
-        for b in (0..3).map(|bit| i | 1 << bit).filter(|&j| j != i).map(|j| clip[j]) {
+        for b in (0..3)
+            .map(|bit| i | 1 << bit)
+            .filter(|&j| j != i)
+            .map(|j| clip[j])
+        {
             if (a[2] >= 0.0) != (b[2] >= 0.0) {
                 let t = a[2] / (a[2] - b[2]);
                 points.push(std::array::from_fn(|k| a[k] + t * (b[k] - a[k])));
@@ -788,8 +809,10 @@ mod tests {
 
     /// Merges a 2 x 2 target of `parts`, each drawn in its area.
     fn merge(parts: &[(Vec<u32>, Rect)]) -> ([u32; 4], [f32; 4]) {
-        let parts: Vec<(&[u8], Rect)> =
-            parts.iter().map(|(p, a)| (bytemuck::cast_slice(p), *a)).collect();
+        let parts: Vec<(&[u8], Rect)> = parts
+            .iter()
+            .map(|(p, a)| (bytemuck::cast_slice(p), *a))
+            .collect();
         let (mut color, mut depth) = ([7u32; 4], [7f32; 4]);
         super::merge(
             0,
@@ -830,6 +853,11 @@ mod tests {
         let r = screen_rect(&m, [-1.0, -1.0, -3.0], [1.0, 1.0, 3.0], (100, 100));
         assert_eq!(r, [0, 0, 100, 100]);
         // A box behind the near plane covers nothing.
-        assert!(super::is_empty(screen_rect(&m, [-1.0, -1.0, -0.9], [1.0, 1.0, -0.5], (100, 100))));
+        assert!(super::is_empty(screen_rect(
+            &m,
+            [-1.0, -1.0, -0.9],
+            [1.0, 1.0, -0.5],
+            (100, 100)
+        )));
     }
 }

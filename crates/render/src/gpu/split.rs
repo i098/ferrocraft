@@ -193,10 +193,11 @@ impl Split {
                 (enc, pass)
             });
             draw_sections(pass, mesh, sections, |sy| drawn >> sy & 1 == 1);
-            let (x, z) = (key.0 as f32 * 16.0, key.1 as f32 * 16.0);
-            let lo = drawn.trailing_zeros() as f32 * 16.0;
-            let hi = (32 - drawn.leading_zeros()) as f32 * 16.0;
-            let a = screen_rect(view_proj, [x, lo, z], [x + 16.0, hi, z + 16.0], self.size);
+            // One block of margin: fences, walls and offset plants reach past their section.
+            let (x, z) = (key.0 as f32 * 16.0 - 1.0, key.1 as f32 * 16.0 - 1.0);
+            let lo = drawn.trailing_zeros() as f32 * 16.0 - 1.0;
+            let hi = (32 - drawn.leading_zeros()) as f32 * 16.0 + 1.0;
+            let a = screen_rect(view_proj, [x, lo, z], [x + 18.0, hi, z + 18.0], self.size);
             areas[i] = union(areas[i], a);
         }
         self.area.set(areas.iter().copied().fold(EMPTY, union));

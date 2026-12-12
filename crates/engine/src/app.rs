@@ -1727,7 +1727,11 @@ impl ApplicationHandler for App {
             )
             .with_window_icon(self.window_icon());
         let window = Arc::new(el.create_window(attrs).expect("create window"));
-        self.renderer = Some(Renderer::new(window.clone(), self.asset_source()));
+        self.renderer = Some(Renderer::new(
+            window.clone(),
+            self.asset_source(),
+            self.ui.settings.render_distance as u32,
+        ));
         self.load_assets();
         self.load_sound();
         self.mods_watch = mod_boot::Watch::new(&self.args.game_dir);

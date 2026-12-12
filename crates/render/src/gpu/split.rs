@@ -85,7 +85,8 @@ pub(super) struct Split {
 }
 
 impl Split {
-    /// Worker devices for a CPU adapter with enough cores; `None` keeps every draw on `main`.
+    /// Worker devices for a CPU adapter with enough cores, sized for `view_chunks`; `None` keeps
+    /// every draw on `main`.
     pub(super) fn new(
         adapter: &wgpu::Adapter,
         main: &wgpu::Device,
@@ -93,11 +94,12 @@ impl Split {
         atlas: &Atlas,
         levels: u32,
         size: (u32, u32),
+        view_chunks: u32,
     ) -> Option<Split> {
         if adapter.get_info().device_type != wgpu::DeviceType::Cpu {
             return None;
         }
-        let count = worker_count();
+        let count = worker_count(view_chunks);
         if count < 2 {
             return None;
         }
@@ -792,13 +794,18 @@ fn keep_freed_memory() {
     }
 }
 
-/// Worker devices for this host: one per 12 cores, at most 8, or `FERROCRAFT_WORLD_DEVICES`.
-fn worker_count() -> usize {
-    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+/// Worker devices for this host at a render distance of `view_chunks`: one per 12 cores, at most
+/// 8, or `FERROCRAFT_WORLD_DEVICES`. Up to 16 chunks, half of them but at least 2: each device has
+/// a fixed cost per frame (depth copy, binning, readback, merge), and on a 96-thread host 4 devices
+/// give the fps of 8 at RD 8 and 16 for about 0.2 CPU s per frame less; RD 32 needs 8 (issue #1158).
+/// The split exists or not for the same hosts at each distance, as `limit_raster_threads` expects.
+fn worker_count(view_chunks: u32) -> usize {
+    let all = (std::thread::available_parallelism().map_or(1, usize::from) / 12).min(8);
+    let near = (all / 2).max(all.min(2));
     std::env::var("FERROCRAFT_WORLD_DEVICES")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(cores / 12)
+        .unwrap_or(if view_chunks <= 16 { near } else { all })
         .min(8)
 }
 
@@ -807,7 +814,7 @@ fn worker_count() -> usize {
 /// for less fps (issue #1143). A value already set wins. Call before other threads start: it sets
 /// a process environment variable.
 pub fn limit_raster_threads() {
-    if worker_count() >= 2 && std::env::var_os("LP_NUM_THREADS").is_none() {
+    if worker_count(32) >= 2 && std::env::var_os("LP_NUM_THREADS").is_none() {
         // shortcut: 8 measured best (vs 4, 12, 32) on a 96-thread host; measure again on other hosts.
         std::env::set_var("LP_NUM_THREADS", "8");
     }

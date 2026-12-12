@@ -358,8 +358,14 @@ struct GuiVertex {
 
 impl Renderer {
     /// Window renderer. `assets` is the 1.8.9 client jar or an extracted assets directory, with
-    /// any resource packs over it; `None` draws flat colors and no text.
-    pub fn new(window: Arc<winit::window::Window>, assets: Option<AssetSource>) -> Renderer {
+    /// any resource packs over it; `None` draws flat colors and no text. `view_chunks`, the render
+    /// distance, sizes the split world pass.
+    // shortcut: a later render distance change keeps this size; rebuild the split if that costs fps.
+    pub fn new(
+        window: Arc<winit::window::Window>,
+        assets: Option<AssetSource>,
+        view_chunks: u32,
+    ) -> Renderer {
         let size = window.inner_size();
         let instance = wgpu::Instance::default();
         let surface = instance.create_surface(window).expect("create surface");
@@ -399,6 +405,7 @@ impl Renderer {
             &r.atlas,
             r.mip_levels,
             r.size(),
+            view_chunks,
         );
         r
     }

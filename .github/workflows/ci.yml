@@ -16,7 +16,7 @@ jobs:
   check:
     timeout-minutes: 35 # last 150 runs on old image: p50 625 s, p95 1026 s; 2x p95 is 34 min; lower after 50 runs on the new image
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ferrocraft
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4

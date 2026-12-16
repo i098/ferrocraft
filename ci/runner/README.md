@@ -1,5 +1,7 @@
 # ferrocraft CI runner image
 
+The `check` job in `.github/workflows/ci.yml` runs on GitHub-hosted `ubuntu-24.04`. It does not use this image or the persistent target dir. To use the `ferrocraft` pool again, set `runs-on: ferrocraft` on that job.
+
 `Dockerfile` builds `ferrocraft-ci-runner:1` on top of the shared `crewship-ci-runner:latest`.
 The base image is a local image of this host with no registry digest.
 It adds Rust 1.100.0 (the pin in `rust-toolchain.toml`) with rustfmt and clippy, and Temurin JDK 8 in the runner tool cache. Vulkan and ALSA packages come from the base image.

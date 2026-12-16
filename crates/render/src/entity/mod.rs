@@ -1805,7 +1805,10 @@ fn skin_dims() -> [f32; 2] {
 
 /// `ModelBox`: six quads with the unfolded-cuboid texture layout of a `layout`-sized box at `uv`
 /// (texels, plus `v_off`); `size` may be larger (inflate).
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "box dimensions and texture layout can vary independently"
+)]
 pub(crate) fn add_box(
     out: &mut MeshData,
     tf: &dyn Fn(V3) -> V3,
@@ -1825,7 +1828,10 @@ pub(crate) fn add_box(
 
 /// [`add_box`] with GL normals of length `normal_len`: a renderer that scales the model view
 /// without `GL_RESCALE_NORMAL` shrinks the normals, and GL then dims the diffuse light by that length.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "box dimensions and texture layout can vary independently"
+)]
 pub(crate) fn add_box_lit(
     out: &mut MeshData,
     tf: &dyn Fn(V3) -> V3,

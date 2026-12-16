@@ -182,7 +182,10 @@ impl Band {
 /// `(cx, cy)` inside an edge satisfy `ex * cx + ey * cy + c >= 0`; a pixel lies fully inside when that holds
 /// with half its extent to spare. Edges with `ex != 0` bound `cx` by `p + q * cy` from the left or the right;
 /// level edges cut the rows `rows`.
-#[allow(clippy::type_complexity)]
+#[allow(
+    clippy::type_complexity,
+    reason = "return both edge tables and their shared row bounds together"
+)]
 fn edges(
     s: &[[f32; 3]; 4],
     sign: f32,

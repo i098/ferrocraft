@@ -67,7 +67,10 @@ pub trait Canvas: Metrics {
     /// `Gui.drawGradientRect`: `top` color at `y0`, `bottom` at `y1`.
     fn gradient(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, top: u32, bottom: u32);
     /// Textured rectangle; `uv` is `[u0, v0, u1, v1]`, `argb` tints and fades it.
-    #[allow(clippy::too_many_arguments)] // mirrors `Gui.drawModalRectWithCustomSizedTexture`
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors `Gui.drawModalRectWithCustomSizedTexture`"
+    )]
     fn blit(&mut self, tex: &str, x: f32, y: f32, w: f32, h: f32, uv: [f32; 4], argb: u32);
     /// Any textured quad (isometric block icons); corners in draw order.
     fn quad(&mut self, tex: &str, pts: [[f32; 2]; 4], uv: [[f32; 2]; 4], argb: [u32; 4]);
@@ -534,7 +537,7 @@ pub const WHITE: u32 = 0xffffff;
 pub const GRAY_LABEL: u32 = 0xa0a0a0;
 
 /// `Gui.drawTexturedModalRect`: a `w`x`h` region at `(u, v)` of a 256x256 texture.
-#[allow(clippy::too_many_arguments)] // mirrors the vanilla signature
+#[allow(clippy::too_many_arguments, reason = "mirrors the vanilla signature")]
 pub fn blit256(c: &mut dyn Canvas, tex: &str, x: i32, y: i32, u: i32, v: i32, w: i32, h: i32) {
     let s = 1.0 / 256.0;
     let uv = [

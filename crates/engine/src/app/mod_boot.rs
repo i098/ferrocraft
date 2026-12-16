@@ -672,7 +672,7 @@ mod tests {
     /// Real run, by hand (network, JDK-built host jars, a clean `HOME`): `FERRO_LIVE_CLUSTER=<cluster dir> HOME=$(mktemp -d)
     /// cargo test -p ferrocraft-engine live_cluster -- --ignored --nocapture`. A JVM that stops before the hello fails it.
     #[test]
-    #[ignore]
+    #[ignore = "requires a live mod cluster in FERRO_LIVE_CLUSTER"]
     fn live_cluster_starts_its_host_and_gets_the_hello() {
         let cluster =
             PathBuf::from(std::env::var_os("FERRO_LIVE_CLUSTER").expect("FERRO_LIVE_CLUSTER"));

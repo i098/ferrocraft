@@ -508,11 +508,11 @@ macro_rules! wire_struct {
         pub struct $name { $($(#[$fm])* pub $f: $t),* }
 
         impl $crate::codec::Wire for $name {
-            #[allow(unused_variables)]
+            #[allow(unused_variables, reason = "empty packets read no fields")]
             fn read(r: &mut $crate::codec::Reader) -> $crate::codec::Result<Self> {
                 Ok($name { $($f: <$t as $crate::codec::Wire>::read(r)?),* })
             }
-            #[allow(unused_variables)]
+            #[allow(unused_variables, reason = "empty packets write no fields")]
             fn write(&self, w: &mut Vec<u8>) {
                 $($crate::codec::Wire::write(&self.$f, w);)*
             }
@@ -569,7 +569,7 @@ macro_rules! packet_set {
     ($(#[$m:meta])* $name:ident { $($var:ident),* $(,)? }) => {
         $(#[$m])*
         #[derive(Debug, Clone, PartialEq)]
-        #[allow(clippy::large_enum_variant)]
+        #[allow(clippy::large_enum_variant, reason = "keep packet payloads inline to avoid a heap allocation per packet")]
         pub enum $name { $($var($var)),* }
 
         impl $crate::codec::PacketSet for $name {

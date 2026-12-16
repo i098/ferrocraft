@@ -733,7 +733,10 @@ impl Creative {
     }
 
     /// Tab names and the destroy slot label on hover; `x`, `y` are window relative.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the panel, mouse and screen use separate coordinate pairs"
+    )]
     pub fn draw_hover_text(
         &self,
         c: &mut dyn Canvas,

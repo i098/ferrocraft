@@ -249,7 +249,10 @@ impl Extras {
     }
 
     /// The hover text of the enchanting table options and the beacon buttons, at the mouse.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the window, mouse and screen use separate coordinate pairs"
+    )]
     pub fn hover(
         &self,
         c: &mut dyn Canvas,

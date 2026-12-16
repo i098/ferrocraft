@@ -237,7 +237,10 @@ impl PacksScreen {
         self.parent.take().map(Nav::Open)
     }
 
-    #[allow(clippy::too_many_arguments)] // the vanilla entry draw signature
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the vanilla entry draw signature"
+    )]
     fn draw_entry(
         &self,
         c: &mut dyn Canvas,

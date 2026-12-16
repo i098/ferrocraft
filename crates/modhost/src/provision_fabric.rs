@@ -471,7 +471,7 @@ mod tests {
     /// Needs the network, the JDK-built jars and a clean `HOME`; run by hand:
     /// `HOME=$(mktemp -d) FERROCRAFT_MODHOST_JAR=... FERROCRAFT_NAMES_JAR=... cargo test -p ferrocraft-modhost provision_fabric -- --ignored`.
     #[test]
-    #[ignore]
+    #[ignore = "requires network access, built jars and a clean HOME"]
     fn clean_home_gives_config_and_name_table() {
         let config = Config::provision_fabric().expect("provision");
         assert!(config.java.is_file());
@@ -488,7 +488,7 @@ mod tests {
 
     /// As above for the Ornithe profile: Java 25, the upgraded libraries first, gen2 names, `pylon` replaced by the stand-in.
     #[test]
-    #[ignore]
+    #[ignore = "requires network access and a clean HOME for Ornithe"]
     fn clean_home_gives_ornithe_config() {
         let game_dir = ornithe_dir().unwrap().join("fixture");
         let workspace = game_dir.with_file_name("fixture-stage");
@@ -526,7 +526,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "provisions Ornithe and starts a Java mod host"]
     fn ornithe_extracts_nested_jar_inside_launch_directory() {
         use std::io::{Cursor, Write};
         use std::time::{Duration, Instant};

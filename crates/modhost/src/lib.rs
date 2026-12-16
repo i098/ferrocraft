@@ -258,7 +258,10 @@ impl Drop for StagingDir {
 /// Private mod folder for one JVM: plain Forge staging, or the caller's Ornithe workspace.
 enum Staging {
     /// Kept alive here so `Drop` removes the folder after the JVM exits.
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "keep the staging directory alive until the JVM exits"
+    )]
     Plain(StagingDir),
     Workspace(tempfile::TempDir),
 }

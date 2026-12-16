@@ -817,7 +817,10 @@ impl Particles {
 
     /// Particle 0x2A: `count == 0` spawns one particle moving by `offset * speed`; otherwise `count`
     /// particles with gaussian position spread `offset` and gaussian velocity `speed`.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "matches the particle packet fields"
+    )]
     pub fn spawn_packet(
         &mut self,
         id: i32,
@@ -1655,7 +1658,10 @@ impl Particles {
 
     /// Camera-facing quads for all live particles; `partial` is the tick fraction in `0..1`. `light` is
     /// `[sky, block]` (`0..=1`) in the block at a position, 0 when its chunk is not loaded (`Renderer::light_at`).
-    #[allow(clippy::too_many_arguments)] // camera yaw, pitch, position, eye and light are all per-frame inputs
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "camera yaw, pitch, position, eye and light are all per-frame inputs"
+    )]
     pub fn vertices(
         &self,
         atlas: &Atlas,
@@ -1920,7 +1926,10 @@ fn push_footprint(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the camera axes and particle attributes vary independently"
+)]
 fn push_quad(
     target: &mut Vec<Vertex>,
     p: &Particle,

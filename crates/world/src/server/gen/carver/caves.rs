@@ -58,7 +58,7 @@ fn split(c: &mut Ctx, r: &mut JavaRandom, pos: [f64; 3], hd: &Heading, [step, ma
 }
 
 /// `MapGenCaves.func_180702_a`: one tunnel; `step == -1` makes a room (one wide step).
-#[allow(clippy::too_many_arguments)] // shortcut: mirrors the vanilla signature; group into a struct if a third carver needs it
+#[allow(clippy::too_many_arguments, reason = "mirrors the vanilla signature")]
 fn tunnel(
     c: &mut Ctx,
     seed: i64,

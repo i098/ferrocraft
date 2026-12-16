@@ -596,7 +596,10 @@ impl<'f> Gui<'f> {
     }
 
     /// `drawTexturedModalRect`: a `w` x `h` cut at `(u, v)` of a 256x256 texture, tinted by the current color.
-    #[allow(clippy::too_many_arguments)] // vanilla `drawTexturedModalRect` signature
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "vanilla `drawTexturedModalRect` signature"
+    )]
     pub fn blit(
         &mut self,
         tex: impl Into<Cow<'static, str>>,
@@ -619,7 +622,7 @@ impl<'f> Gui<'f> {
     }
 
     /// A `w` x `h` rectangle with texture coordinates `uv` (u0, v0, u1, v1 in texture sizes, past 1 tiles) and an ARGB tint.
-    #[allow(clippy::too_many_arguments)] // `blit` plus a tint
+    #[allow(clippy::too_many_arguments, reason = "`blit` plus a tint")]
     pub fn blit_tinted(
         &mut self,
         tex: impl Into<Cow<'static, str>>,

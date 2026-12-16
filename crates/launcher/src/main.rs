@@ -97,7 +97,10 @@ fn install_official(
 }
 
 /// OneClient: the mod jar in each mods dir, one shared engine.
-#[allow(clippy::too_many_arguments)] // each argument is a separately resolved install target
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each argument is a separately resolved install target"
+)]
 fn install_fabric(
     mods_dirs: &[PathBuf],
     fabric_jar: &Path,

@@ -210,7 +210,10 @@ pub fn wanted(d: &EntityDraw) -> impl Iterator<Item = (i16, i16)> {
 }
 
 /// Adds every painting and item frame of `draws` to `out`; `light` gives the `[sky, block]` level.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "frames, maps and dials use separate render resources"
+)]
 pub fn build(
     out: &mut Items,
     draws: &[EntityDraw],
@@ -227,7 +230,10 @@ pub fn build(
 }
 
 /// Draws the painting or item frame `d`.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "frames, maps and dials use separate render resources"
+)]
 fn draw(
     out: &mut Items,
     d: &EntityDraw,
@@ -326,7 +332,10 @@ fn painting(out: &mut Items, d: &EntityDraw, turn: &Mat, light: &impl Fn([f64; 3
 }
 
 /// `RenderItemFrame.render` and `renderDisplayItem`.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "frames, maps and dials use separate render resources"
+)]
 fn frame(
     out: &mut Items,
     d: &EntityDraw,

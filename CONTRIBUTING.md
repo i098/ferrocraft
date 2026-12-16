@@ -66,8 +66,8 @@ Each ported method is tested against the real 1.8.9 client. The test runs the re
     cargo test -p <package>
 
 The package names are `ferrocraft-engine`, `ferrocraft-protocol`, `ferrocraft-net-client`, `ferrocraft-modhost`, `ferrocraft-launcher`, `ferrocraft-oneclient`, `world`, `render`, `gui`, `input-audio` and `oracle`.
-CI runs `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`. The render tests need a Vulkan driver.
-Tests that need a local server are marked `#[ignore]`. Run them with `-- --ignored` after you start `harness/testserver/run.sh` (see [harness/testserver/README.md](harness/testserver/README.md)).
+CI runs `cargo clippy --workspace --all-targets -- -D warnings -D clippy::ignore_without_reason -D clippy::allow_attributes_without_reason -D clippy::dbg_macro` and `cargo test --workspace`. The render tests need a Vulkan driver.
+Give each `#[allow]` a reason. For tests that need a local server, use `#[ignore = "needs a local server"]`. Run them with `-- --ignored` after you start `harness/testserver/run.sh` (see [harness/testserver/README.md](harness/testserver/README.md)).
 
 ## File an issue
 

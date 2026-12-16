@@ -46,7 +46,10 @@ jobs:
       - run: cargo fmt --all --check
       - name: Match file times to git for the persistent target dir
         run: ci/warm-target.sh start
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: >-
+          cargo clippy --workspace --all-targets -- -D warnings
+          -D clippy::ignore_without_reason -D clippy::allow_attributes_without_reason
+          -D clippy::dbg_macro
       - run: cargo test --workspace --no-run
       - name: Record the built tree
         run: ci/warm-target.sh done
@@ -59,10 +62,19 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install sentrux
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/sentrux" https://github.com/sentrux/sentrux/releases/download/v0.5.7/sentrux-linux-x86_64
-          chmod +x "$RUNNER_TEMP/sentrux"
-          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-      - run: sentrux gate .
+          base=https://github.com/sentrux/sentrux/releases/download/v0.5.7
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o sentrux "$base/sentrux-linux-x86_64"
+          curl -fsSL -o grammars.tar.gz "$base/grammars-linux-x86_64.tar.gz"
+          echo '3237f80fe20d54aad4deefa8a143f0d60543bb5d2d6ad891eb42432f155725a6  sentrux' | sha256sum -c -
+          echo '8849f1eb07df3f6d4ea1ed422d8dee4b9b79a250682fa5646675dae466554454  grammars.tar.gz' | sha256sum -c -
+          chmod +x sentrux
+          mkdir -p "$HOME/.sentrux/plugins"
+          touch "$HOME/.sentrux/telemetry_opt_out"
+          tar -xzf grammars.tar.gz -C "$HOME/.sentrux/plugins"
+      - run: '"$RUNNER_TEMP/sentrux" gate .'
+        env:
+          SENTRUX_SKIP_GRAMMAR_DOWNLOAD: '1'
 
   windows:
     timeout-minutes: 40

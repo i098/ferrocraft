@@ -424,7 +424,10 @@ impl Game {
     }
 
     /// Join, vitals, game mode and abilities. `Err` hands back an event it does not own.
-    #[allow(clippy::result_large_err)] // `Err` hands the unmatched event back
+    #[allow(
+        clippy::result_large_err,
+        reason = "`Err` hands the unmatched event back"
+    )]
     fn apply_player(&mut self, ev: NetEvent) -> Result<Option<Effect>, NetEvent> {
         match ev {
             NetEvent::JoinGame {
@@ -487,7 +490,10 @@ impl Game {
     }
 
     /// Potion effects and attributes of the local player. `Err` hands back an event it does not own.
-    #[allow(clippy::result_large_err)] // `Err` hands the unmatched event back
+    #[allow(
+        clippy::result_large_err,
+        reason = "`Err` hands the unmatched event back"
+    )]
     fn apply_effects(&mut self, ev: NetEvent) -> Result<(), NetEvent> {
         match ev {
             NetEvent::EntityEffect { entity_id, effect } if entity_id == self.entity_id => {
@@ -545,7 +551,10 @@ impl Game {
     }
 
     /// Hotbar, slots and container windows.
-    #[allow(clippy::result_large_err)] // `Err` hands the unmatched event back
+    #[allow(
+        clippy::result_large_err,
+        reason = "`Err` hands the unmatched event back"
+    )]
     fn apply_window(&mut self, ev: NetEvent) -> Result<Option<Effect>, NetEvent> {
         let effect = match ev {
             NetEvent::HeldItem(slot) => {

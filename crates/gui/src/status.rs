@@ -155,7 +155,10 @@ fn track_health(st: &mut StatusState, i: i32, update_counter: i32, hurt_resistan
 }
 
 /// Full icon at `full_u` while pip `n` is under `val`, half icon at `half_u` when it is the odd last one.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "keep the full and half icon offsets separate from the pip position"
+)]
 fn pip(gui: &mut Gui, x: i32, y: i32, n: i32, val: i32, full_u: i32, half_u: i32, v: i32) {
     if n * 2 + 1 < val {
         gui.blit(ICONS, x, y, full_u, v, 9, 9);

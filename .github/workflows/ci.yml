@@ -14,7 +14,7 @@ env:
 
 jobs:
   check:
-    timeout-minutes: 35 # last 150 runs on old image: p50 625 s, p95 1026 s; 2x p95 is 34 min; lower after 50 runs on the new image
+    timeout-minutes: 35 # last 150 self-hosted runs on the old image: p50 625 s, p95 1026 s; 2x p95 is 34 min; first hosted ubuntu-24.04 run, empty target dir: 269 s; lower after 50 hosted runs
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     steps:

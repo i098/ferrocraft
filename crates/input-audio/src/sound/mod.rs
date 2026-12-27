@@ -2,7 +2,8 @@
 //! attenuation, local block sounds and the music ticker, played through rodio.
 //!
 //! Skipped versus vanilla: streaming of `.ogg` files from the jar (assets are read from the
-//! launcher's `assets/objects`). Sources are panned by the listener basis (eye and look vector).
+//! launcher's `assets/objects`). Mono sources are panned by the listener basis (eye and look
+//! vector); stereo sources keep their channels, as OpenAL Soft plays them.
 pub mod blocks;
 pub mod index;
 pub mod music;
@@ -19,7 +20,7 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
-/// Left and right gains of a source, as OpenAL Soft 1.15.1 (`CalcSourceParams`, stereo, no HRTF)
+/// Left and right gains of a mono source, as OpenAL Soft 1.15.1 (`CalcSourceParams`, no HRTF)
 /// in the listener basis vanilla sets: forward `look`, up `look` turned 90 degrees up, right
 /// `look x up`. The horizontal part `h` of the unit direction pans with constant power between
 /// speakers at -90 and +90 degrees; the vertical part adds `sqrt(1/2) * (1 - h)` to each channel.
@@ -64,6 +65,17 @@ pub fn record_name(item: i32) -> Option<&'static str> {
 
 /// Vanilla caps concurrent non-stream sounds at 28.
 const MAX_SOUNDS: usize = 28;
+
+fn with_pan<S>(src: S, gains: [f32; 2]) -> Box<dyn Source + Send>
+where
+    S: Source<Item = rodio::Sample> + Send + 'static,
+{
+    if src.channels().get() == 1 {
+        Box::new(ChannelVolume::new(src, vec![gains[0], gains[1]]))
+    } else {
+        Box::new(src)
+    }
+}
 
 pub struct Sound {
     index: SoundIndex,
@@ -197,7 +209,7 @@ impl Sound {
         };
         let src = dec.speed((pitch * v.pitch).clamp(0.5, 2.0));
         let player = match pan {
-            Some([l, r]) => self.start(ChannelVolume::new(src, vec![l, r]), gain),
+            Some(gains) => self.start(with_pan(src, gains), gain),
             None => self.start(src, gain),
         };
         self.players.push(player);
@@ -388,5 +400,31 @@ mod tests {
     #[test]
     fn distance_is_from_the_eye() {
         assert_eq!(distance([0.0, 1.62, 0.0], [0.0, 1.62, 3.0]), 3.0);
+    }
+
+    #[test]
+    fn stereo_source_keeps_its_channels_without_pan_or_fold() {
+        let stereo = rodio::buffer::SamplesBuffer::new(
+            std::num::NonZero::new(2).unwrap(),
+            std::num::NonZero::new(44_100).unwrap(),
+            vec![0.8f32, -0.8, 0.5, -0.25],
+        );
+        let mut out = with_pan(stereo, [0.0, 1.0]);
+        assert_eq!(out.channels().get(), 2);
+        let samples: Vec<f32> = out.by_ref().take(4).collect();
+        assert_eq!(samples, vec![0.8, -0.8, 0.5, -0.25]);
+    }
+
+    #[test]
+    fn mono_source_is_panned_to_both_channels() {
+        let mono = rodio::buffer::SamplesBuffer::new(
+            std::num::NonZero::new(1).unwrap(),
+            std::num::NonZero::new(44_100).unwrap(),
+            vec![1.0f32, -0.5],
+        );
+        let mut out = with_pan(mono, [0.25, 1.0]);
+        assert_eq!(out.channels().get(), 2);
+        let samples: Vec<f32> = out.by_ref().take(4).collect();
+        assert_eq!(samples, vec![0.25, 1.0, -0.125, -0.5]);
     }
 }

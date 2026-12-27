@@ -77,46 +77,105 @@ impl Book {
             ((f - f.trunc()) * 1.6 - 0.3).clamp(0.0, 1.0)
         };
         let quads = render::book_quads(angle(0.25), angle(0.75), spread);
-        // `glViewport` counts from the bottom: the integer half goes below, the rest above.
-        let (vx, vy) = (
-            ((size.0 - 320) / 2) as f32,
-            (size.1 - 240 - (size.1 - 240) / 2) as f32,
-        );
         let open = 1.0 - spread;
-        // The modelview matrix, last call first.
-        let eye = |p: V3| {
-            let p = rot_x(p, 180.0);
-            let p = rot_y(p, -open * 90.0 - 90.0);
-            let p = [p[0] + open * 0.2, p[1] + open * 0.1, p[2] + open * 0.25];
-            let p = rot_z(rot_x(p, 20.0), 180.0);
-            [p[0] * 5.0, p[1] * 5.0 + 3.3, p[2] * 5.0 - 16.0]
-        };
-        // `translate(-0.34, 0.23)` then `gluPerspective(90, 1.3333334, 9, 80)`.
-        let screen = |p: V3| {
-            let w = -p[2];
-            let (nx, ny) = (p[0] / 1.333_333_4 / w - 0.34, p[1] / w + 0.23);
-            [vx + (nx + 1.0) * 160.0, vy + (1.0 - ny) * 120.0]
-        };
-        let mut drawn: Vec<(f32, Placed, [f32; 4])> = quads
+        let mut drawn: Vec<Drawn> = quads
             .iter()
             .filter_map(|(pts, uv)| {
-                let p = pts.map(eye);
+                let p = pts.map(|q| eye_point(q, open));
                 let n = cross(sub(p[1], p[0]), sub(p[2], p[0]));
                 // Culling is still on from the world pass: a face turned away is not drawn.
                 if n[0] * p[0][0] + n[1] * p[0][1] + n[2] * p[0][2] >= 0.0 {
                     return None;
                 }
                 let depth = p.iter().map(|q| q[2]).sum::<f32>();
-                Some((depth, (p.map(screen), *uv, shade(n)), p.map(|q| -q[2])))
+                Some(Drawn {
+                    depth,
+                    screen: p.map(|q| screen_point(q, size)),
+                    uv: *uv,
+                    camera: p,
+                    color: shade(n),
+                })
             })
             .collect();
-        let shown = visible(&drawn.iter().map(|d| (d.1 .0, d.2)).collect::<Vec<_>>());
+        let shown = visible(
+            &drawn
+                .iter()
+                .map(|d| (d.screen, d.camera.map(|q| -q[2])))
+                .collect::<Vec<_>>(),
+        );
         let mut shown = shown.into_iter();
         drawn.retain(|_| shown.next() == Some(true));
         // Canvas has no depth buffer: far quads first, equal depth keeps draw order (`GL_LEQUAL`).
-        drawn.sort_by(|a, b| a.0.total_cmp(&b.0));
-        drawn.into_iter().map(|(_, q, _)| q).collect()
+        drawn.sort_by(|a, b| a.depth.total_cmp(&b.depth));
+        drawn
+            .into_iter()
+            .flat_map(|d| subdivide(d.camera, d.uv, size, d.color))
+            .collect()
     }
+}
+
+struct Drawn {
+    depth: f32,
+    screen: [[f32; 2]; 4],
+    uv: [[f32; 2]; 4],
+    camera: [V3; 4],
+    color: u32,
+}
+
+const SUBDIVISIONS: usize = 8;
+
+fn eye_point(p: V3, open: f32) -> V3 {
+    let p = rot_x(p, 180.0);
+    let p = rot_y(p, -open * 90.0 - 90.0);
+    let p = [p[0] + open * 0.2, p[1] + open * 0.1, p[2] + open * 0.25];
+    let p = rot_z(rot_x(p, 20.0), 180.0);
+    [p[0] * 5.0, p[1] * 5.0 + 3.3, p[2] * 5.0 - 16.0]
+}
+
+fn screen_point(p: V3, size: (i32, i32)) -> [f32; 2] {
+    // `glViewport` counts from the bottom: the integer half goes below, the rest above.
+    let (vx, vy) = (
+        ((size.0 - 320) / 2) as f32,
+        (size.1 - 240 - (size.1 - 240) / 2) as f32,
+    );
+    let w = -p[2];
+    let (nx, ny) = (p[0] / 1.333_333_4 / w - 0.34, p[1] / w + 0.23);
+    [vx + (nx + 1.0) * 160.0, vy + (1.0 - ny) * 120.0]
+}
+
+fn subdivide(camera: [V3; 4], uv: [[f32; 2]; 4], size: (i32, i32), color: u32) -> Vec<Placed> {
+    let steps = SUBDIVISIONS;
+    let bilerp = |c: [f32; 4], s: f32, t: f32| {
+        let a = c[0] + (c[1] - c[0]) * s;
+        let b = c[3] + (c[2] - c[3]) * s;
+        a + (b - a) * t
+    };
+    let mut out = Vec::with_capacity(steps * steps);
+    for j in 0..steps {
+        let (t0, t1) = (j as f32 / steps as f32, (j + 1) as f32 / steps as f32);
+        for i in 0..steps {
+            let (s0, s1) = (i as f32 / steps as f32, (i + 1) as f32 / steps as f32);
+            let at = |s: f32, t: f32| {
+                let p = std::array::from_fn(|k| {
+                    bilerp(
+                        [camera[0][k], camera[1][k], camera[2][k], camera[3][k]],
+                        s,
+                        t,
+                    )
+                });
+                let uv =
+                    std::array::from_fn(|k| bilerp([uv[0][k], uv[1][k], uv[2][k], uv[3][k]], s, t));
+                (p, uv)
+            };
+            let corners = [at(s0, t0), at(s1, t0), at(s1, t1), at(s0, t1)];
+            out.push((
+                corners.map(|(p, _)| screen_point(p, size)),
+                corners.map(|(_, uv)| uv),
+                color,
+            ));
+        }
+    }
+    out
 }
 
 /// Samples per GUI unit of the visibility buffer.
@@ -246,6 +305,121 @@ mod tests {
         );
         assert!((l as f32 + 15.0..l as f32 + 55.0).contains(&cx), "x {cx}");
         assert!((t as f32 + 10.0..t as f32 + 55.0).contains(&cy), "y {cy}");
+    }
+
+    #[test]
+    fn book_uvs_follow_perspective_projection() {
+        let mut book = Book::new();
+        for _ in 0..10 {
+            book.tick(&None, true);
+        }
+        let size = (640, 360);
+        let quads = book.placed(1.0, size);
+        let spread = book.spread;
+        let flip = book.page_flip;
+        let angle = |off: f32| {
+            let f = flip + off;
+            ((f - f.trunc()) * 1.6 - 0.3).clamp(0.0, 1.0)
+        };
+        let open = 1.0 - spread;
+        let faces: Vec<_> = render::book_quads(angle(0.25), angle(0.75), spread)
+            .into_iter()
+            .map(|(pts, uv)| {
+                let camera = pts.map(|p| eye_point(p, open));
+                (camera.map(|p| screen_point(p, size)), uv, camera)
+            })
+            .collect();
+        let bbox = |uv: &[[f32; 2]; 4]| {
+            let u0 = uv.iter().map(|q| q[0]).fold(f32::MAX, f32::min);
+            let u1 = uv.iter().map(|q| q[0]).fold(f32::MIN, f32::max);
+            let v0 = uv.iter().map(|q| q[1]).fold(f32::MAX, f32::min);
+            let v1 = uv.iter().map(|q| q[1]).fold(f32::MIN, f32::max);
+            [u0, u1, v0, v1]
+        };
+        let bilerp = |q: &[[f32; 2]; 4], s: f32, t: f32| {
+            let mix = |k: usize| {
+                let a = q[0][k] + (q[1][k] - q[0][k]) * s;
+                let b = q[3][k] + (q[2][k] - q[3][k]) * s;
+                a + (b - a) * t
+            };
+            [mix(0), mix(1)]
+        };
+        let bary = |tri: [[f32; 2]; 3], p: [f32; 2]| -> Option<[f32; 3]> {
+            let area = (tri[1][0] - tri[0][0]) * (tri[2][1] - tri[0][1])
+                - (tri[2][0] - tri[0][0]) * (tri[1][1] - tri[0][1]);
+            if area.abs() < 1e-6 {
+                return None;
+            }
+            let l1 = ((p[0] - tri[0][0]) * (tri[2][1] - tri[0][1])
+                - (tri[2][0] - tri[0][0]) * (p[1] - tri[0][1]))
+                / area;
+            let l2 = ((tri[1][0] - tri[0][0]) * (p[1] - tri[0][1])
+                - (p[0] - tri[0][0]) * (tri[1][1] - tri[0][1]))
+                / area;
+            let l0 = 1.0 - l1 - l2;
+            (l0 >= -1e-4 && l1 >= -1e-4 && l2 >= -1e-4).then_some([l0, l1, l2])
+        };
+        let mut checked = 0;
+        let mut worst_error = 0.0f32;
+        for sample in [0.2f32, 0.5, 0.8] {
+            for (pts, uv, _) in &quads {
+                let p = bilerp(pts, sample, sample);
+                let sampled = bilerp(uv, sample, sample);
+                let [u0, u1, v0, v1] = bbox(uv);
+                for (face_screen, face_uv, face_camera) in &faces {
+                    let [fu0, fu1, fv0, fv1] = bbox(face_uv);
+                    if fu0 - 1e-4 > u0 || u1 > fu1 + 1e-4 || fv0 - 1e-4 > v0 || v1 > fv1 + 1e-4 {
+                        continue;
+                    }
+                    for tri in [[0, 1, 2], [0, 2, 3]] {
+                        let Some(w) = bary(
+                            [
+                                face_screen[tri[0]],
+                                face_screen[tri[1]],
+                                face_screen[tri[2]],
+                            ],
+                            p,
+                        ) else {
+                            continue;
+                        };
+                        let affine: [f32; 2] = std::array::from_fn(|k| {
+                            w[0] * face_uv[tri[0]][k]
+                                + w[1] * face_uv[tri[1]][k]
+                                + w[2] * face_uv[tri[2]][k]
+                        });
+                        let depth = |i: usize| -face_camera[tri[i]][2];
+                        let inv: f32 = w[0] / depth(0) + w[1] / depth(1) + w[2] / depth(2);
+                        let perspective: [f32; 2] = std::array::from_fn(|k| {
+                            (w[0] * face_uv[tri[0]][k] / depth(0)
+                                + w[1] * face_uv[tri[1]][k] / depth(1)
+                                + w[2] * face_uv[tri[2]][k] / depth(2))
+                                / inv
+                        });
+                        let gap = affine
+                            .iter()
+                            .zip(perspective)
+                            .map(|(a, b)| (a - b).abs())
+                            .fold(0.0, f32::max);
+                        if gap > 0.002 {
+                            checked += 1;
+                            worst_error = worst_error.max(
+                                sampled
+                                    .iter()
+                                    .zip(perspective)
+                                    .map(|(a, b)| (a - b).abs())
+                                    .fold(0.0, f32::max),
+                            );
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 0, "no sample saw the perspective gap");
+        assert!(
+            worst_error < 0.002,
+            "sampled UV differs from perspective projection by {worst_error}"
+        );
     }
 }
 

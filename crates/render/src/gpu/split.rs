@@ -274,15 +274,21 @@ impl Split {
 
     /// Waits for the workers, keeps the nearest of their fragments for each pixel of their areas,
     /// and uploads that color and depth to the main device.
-    pub(super) fn collect(&self, main: &wgpu::Device, queue: &wgpu::Queue) {
+    pub(super) fn collect(
+        &self,
+        main: &wgpu::Device,
+        queue: &wgpu::Queue,
+        view_proj: [[f32; 4]; 4],
+    ) -> Option<crate::occlude::PrevDepth> {
         // Every worker submitted this frame; the poll frees what its finished frames held.
         for w in &self.workers {
             w.device.poll(wgpu::Maintain::Wait);
         }
         let area = self.area.get();
         if is_empty(area) {
-            return;
+            return None;
         }
+        let mut prev = None;
         let drawn: Vec<_> = self
             .workers
             .iter()
@@ -319,6 +325,10 @@ impl Split {
                         s.spawn(move || merge(top, area, stride, parts, c, d));
                     }
                 });
+                let depth: &[f32] = bytemuck::cast_slice_mut(&mut depth[..]);
+                prev = Some(crate::occlude::PrevDepth::from_area(
+                    view_proj, self.size, area, stride, depth,
+                ));
             }
         }
         for w in &drawn {
@@ -345,6 +355,7 @@ impl Split {
             );
         }
         queue.submit([enc.finish()]);
+        prev
     }
 
     /// Bytes of the color rows of a readback, and the offset of its depth rows.

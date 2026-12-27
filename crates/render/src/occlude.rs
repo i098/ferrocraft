@@ -43,62 +43,8 @@ impl PrevDepth {
     ) -> Self {
         let inverse = invert(&view_proj);
         let mut out = vec![f32::INFINITY; W * H];
-        if width == 0 || height == 0 || area[0] >= area[2] || area[1] >= area[3] {
-            return PrevDepth {
-                view_proj,
-                inverse,
-                depth: out,
-            };
-        }
-        let (w, h) = (width as usize, height as usize);
-        let rows = (area[3] - area[1]) as usize;
-        if stride == 0 || depth.len() < stride.saturating_mul(rows) {
-            return PrevDepth {
-                view_proj,
-                inverse,
-                depth: out,
-            };
-        }
-        for ty in 0..H {
-            let y0 = ty * h / H;
-            let mut y1 = (ty + 1) * h / H;
-            if y1 <= y0 {
-                y1 = (y0 + 1).min(h);
-            }
-            if y0 < area[1] as usize || y1 > area[3] as usize {
-                continue;
-            }
-            for tx in 0..W {
-                let x0 = tx * w / W;
-                let mut x1 = (tx + 1) * w / W;
-                if x1 <= x0 {
-                    x1 = (x0 + 1).min(w);
-                }
-                if x0 < area[0] as usize || x1 > area[2] as usize {
-                    continue;
-                }
-                let mut far = 0.0f32;
-                let mut bad = false;
-                for y in y0..y1 {
-                    let row = (y - area[1] as usize) * stride;
-                    for &z in &depth[row + x0..row + x1] {
-                        if z >= 1.0 || !z.is_finite() {
-                            bad = true;
-                            break;
-                        }
-                        if z > far {
-                            far = z;
-                        }
-                    }
-                    if bad {
-                        break;
-                    }
-                }
-                if !bad {
-                    out[ty * W + tx] =
-                        FAR_PLANE * NEAR_PLANE / (FAR_PLANE - far * (FAR_PLANE - NEAR_PLANE));
-                }
-            }
+        if let Some((w, h)) = area_shape((width, height), area, stride, depth) {
+            fill_prev_depth(&mut out, depth, stride, (w, h), area.map(|v| v as usize));
         }
         PrevDepth {
             view_proj,
@@ -106,6 +52,90 @@ impl PrevDepth {
             depth: out,
         }
     }
+}
+
+fn area_shape(
+    (width, height): (u32, u32),
+    area: [u32; 4],
+    stride: usize,
+    depth: &[f32],
+) -> Option<(usize, usize)> {
+    if width == 0 || height == 0 || area[0] >= area[2] || area[1] >= area[3] {
+        return None;
+    }
+    let rows = (area[3] - area[1]) as usize;
+    if stride == 0 || depth.len() < stride.saturating_mul(rows) {
+        return None;
+    }
+    Some((width as usize, height as usize))
+}
+
+fn fill_prev_depth(
+    out: &mut [f32],
+    depth: &[f32],
+    stride: usize,
+    (w, h): (usize, usize),
+    area: [usize; 4],
+) {
+    for ty in 0..H {
+        let (y0, y1) = tile_span(ty, h, H);
+        if y0 < area[1] || y1 > area[3] {
+            continue;
+        }
+        fill_tile_row(out, depth, stride, w, area, ty, (y0, y1));
+    }
+}
+
+fn fill_tile_row(
+    out: &mut [f32],
+    depth: &[f32],
+    stride: usize,
+    w: usize,
+    area: [usize; 4],
+    ty: usize,
+    (y0, y1): (usize, usize),
+) {
+    for tx in 0..W {
+        let (x0, x1) = tile_span(tx, w, W);
+        if x0 < area[0] || x1 > area[2] {
+            continue;
+        }
+        if let Some(far) = tile_far_depth(depth, stride, area[1], (x0, x1), (y0, y1)) {
+            out[ty * W + tx] =
+                FAR_PLANE * NEAR_PLANE / (FAR_PLANE - far * (FAR_PLANE - NEAR_PLANE));
+        }
+    }
+}
+
+fn tile_span(i: usize, size: usize, samples: usize) -> (usize, usize) {
+    let lo = i * size / samples;
+    let mut hi = (i + 1) * size / samples;
+    if hi <= lo {
+        hi = (lo + 1).min(size);
+    }
+    (lo, hi)
+}
+
+fn tile_far_depth(
+    depth: &[f32],
+    stride: usize,
+    area_y0: usize,
+    (x0, x1): (usize, usize),
+    (y0, y1): (usize, usize),
+) -> Option<f32> {
+    let mut far = 0.0f32;
+    for y in y0..y1 {
+        let row = (y - area_y0) * stride;
+        for &z in &depth[row + x0..row + x1] {
+            if z >= 1.0 || !z.is_finite() {
+                return None;
+            }
+            if z > far {
+                far = z;
+            }
+        }
+    }
+    Some(far)
 }
 
 pub fn cull(m: [[f32; 4]; 4], eye: [f32; 3], prev: Option<&PrevDepth>, ops: &[Op]) -> Vec<bool> {
@@ -471,18 +501,19 @@ fn invert(m: &[[f32; 4]; 4]) -> [[f64; 4]; 4] {
         a.swap(col, pivot);
         let d = a[col][col];
         if d != 0.0 {
-            for c in 0..8 {
-                a[col][c] /= d;
+            for value in &mut a[col] {
+                *value /= d;
             }
         }
-        for r in 0..4 {
+        let pivot_row = a[col];
+        for (r, row) in a.iter_mut().enumerate() {
             if r == col {
                 continue;
             }
-            let f = a[r][col];
+            let f = row[col];
             if f != 0.0 {
-                for c in 0..8 {
-                    a[r][c] -= f * a[col][c];
+                for (value, p) in row.iter_mut().zip(pivot_row) {
+                    *value -= f * p;
                 }
             }
         }

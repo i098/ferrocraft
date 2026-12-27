@@ -343,6 +343,7 @@ pub struct Renderer {
     screenshot: Option<(u32, u32, Vec<u8>)>,
     /// Worker devices that draw the opaque chunks on a software adapter.
     split: Option<split::Split>,
+    prev_depth: Option<crate::occlude::PrevDepth>,
     /// The eye chunk of the last `flush_meshes`: a move to another chunk remeshes the chunks
     /// that change between the main and the split devices.
     eye_chunk: (i32, i32),
@@ -672,6 +673,7 @@ impl Renderer {
             screenshot_requested: false,
             screenshot: None,
             split: None,
+            prev_depth: None,
             eye_chunk: (0, 0),
             presenting: None,
         }
@@ -927,6 +929,7 @@ impl Renderer {
             }
         }
         self.depth = depth_view(&self.device, w, h);
+        self.prev_depth = None;
         if let Some(post) = &mut self.post {
             post.resize(&self.device, &self.queue, w, h);
         }
@@ -1201,7 +1204,7 @@ impl Renderer {
     fn occlusion_cull(
         &self,
         cam: &Camera,
-        aspect: f32,
+        m: [[f32; 4]; 4],
         chunks: &[OpaqueDraw<'_>],
         visible: &mut HashSet<(i32, i32, i32)>,
     ) {
@@ -1216,7 +1219,8 @@ impl Renderer {
             &masks,
             chunks,
         );
-        let hidden = crate::occlude::cull(view_proj(cam, aspect), cam.pos.map(|v| v as f32), &ops);
+        let hidden =
+            crate::occlude::cull(m, cam.pos.map(|v| v as f32), self.prev_depth.as_ref(), &ops);
         for (key, _) in tested.iter().zip(hidden).filter(|(_, h)| *h) {
             visible.remove(key);
         }
@@ -2352,6 +2356,7 @@ impl Renderer {
         let shadow = self.prepare_shadows(cam);
         let sky = env.sky_state(self.sky_temperature(cam), look_vector(cam));
         let mut globals = Self::globals(cam, &env, &sky, (w, h));
+        let m = globals.view_proj;
         globals.hurt = self.mod_look.hurt_tint();
         self.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
@@ -2368,7 +2373,7 @@ impl Renderer {
         let frustum = crate::cull::Frustum::new(cam, w as f32 / h as f32, 1024.0);
         let mut visible = self.visible_sections(cam, &frustum);
         let near = self.opaque_near(cam);
-        self.occlusion_cull(cam, w as f32 / h as f32, &near, &mut visible);
+        self.occlusion_cull(cam, m, &near, &mut visible);
         let shown = |(cx, cz): (i32, i32), sy: usize| visible.contains(&(cx, sy as i32, cz));
         // The workers draw the opaque chunks while this thread builds the rest of the frame.
         if let Some(s) = &self.split {
@@ -2382,11 +2387,12 @@ impl Renderer {
         let Some((frame, view)) = self.acquire() else {
             // The workers' readbacks must be unmapped before the next frame maps them again.
             if let Some(s) = &self.split {
-                s.collect(&self.device, &self.queue);
+                self.prev_depth = s.collect(&self.device, &self.queue, m);
             }
             return None;
         };
         let view = &view;
+        let mut next_prev = None;
 
         let layers = build_sky(&env, &sky, cam.eye());
         let sky_solid = self.upload_geometry(&layers.solid);
@@ -2522,7 +2528,7 @@ impl Renderer {
             pass.set_pipeline(&self.opaque_pipe);
             // `renderInfos` holds the chunks in flood-fill order, near to far, so the depth test drops hidden fragments.
             if let Some(s) = &self.split {
-                s.collect(&self.device, &self.queue);
+                next_prev = s.collect(&self.device, &self.queue, m);
                 s.draw(&mut pass);
                 pass.set_bind_group(0, &self.world_group, &[]);
                 pass.set_pipeline(&self.opaque_pipe);
@@ -2675,6 +2681,7 @@ impl Renderer {
             gui_buf.as_ref(),
             overlay,
         );
+        self.prev_depth = next_prev;
         self.queue.submit([enc.finish()]);
         Some(frame)
     }
@@ -3758,7 +3765,7 @@ fn look_vector(cam: &Camera) -> [f32; 3] {
 
 /// Column-major view-projection (OpenGL-style camera math, wgpu 0..1 depth).
 pub fn view_proj(cam: &Camera, aspect: f32) -> [[f32; 4]; 4] {
-    view_proj_far(cam, aspect, 1024.0)
+    view_proj_far(cam, aspect, crate::occlude::FAR_PLANE)
 }
 
 /// [`view_proj`] with the far plane at `far`.
@@ -3854,7 +3861,7 @@ fn present_mode(vsync: bool) -> wgpu::PresentMode {
 }
 
 fn projection(fov_deg: f32, aspect: f32, far: f32) -> [[f32; 4]; 4] {
-    let near = 0.05f32;
+    let near = crate::occlude::NEAR_PLANE;
     let f = 1.0 / (fov_deg.to_radians() / 2.0).tan();
     [
         [f / aspect, 0.0, 0.0, 0.0],
